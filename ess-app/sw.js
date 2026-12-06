@@ -1,4 +1,4 @@
-const CACHE_NAME = 'tkd-scorer-v18';
+const CACHE_NAME = 'tkd-scorer-v19';
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
