@@ -14,5 +14,8 @@
     "sports-management"
   ],
   "author": "Kyorix Sports Federation",
-  "license": "ISC"
+  "license": "ISC",
+  "dependencies": {
+    "@vercel/blob": "^2.9.0"
+  }
 }

@@ -390,6 +390,10 @@
             }
             if (hash === 'results' && typeof renderResultsViewer === 'function') {
                 renderResultsViewer(mainContainer);
+                return;
+            }
+            if ((hash === 'events' || hash === '' || document.getElementById('events-list-root')) && typeof renderPublicEventsList === 'function') {
+                renderPublicEventsList(mainContainer);
             }
         } catch (e) {}
     }
@@ -1410,11 +1414,14 @@
 
         async syncAthletesWithServer() {
             try {
-                const res = await fetch('/api/athletes');
+                if (window._clearInFlight) return this.getAthletes();
+                const res = await fetch('/api/athletes?t=' + Date.now());
                 if (res.ok) {
                     const data = await res.json();
-                    const localClearTs = Math.max(window._localLastClearTimestamp || 0, parseInt(localStorage.getItem('tkd_last_clear_ts') || '0', 10) || 0);
-                    if (data && data.clearTimestamp && data.clearTimestamp > localClearTs) {
+                    const serverClearTs = parseInt(localStorage.getItem('tkd_server_clear_ts') || '0', 10) || 0;
+
+                    if (data && data.clearTimestamp && data.clearTimestamp > serverClearTs) {
+                        localStorage.setItem('tkd_server_clear_ts', String(data.clearTimestamp));
                         window._localLastClearTimestamp = data.clearTimestamp;
                         localStorage.setItem('tkd_last_clear_ts', String(data.clearTimestamp));
                         localStorage.setItem('tkd_athletes', '[]');
@@ -1422,7 +1429,7 @@
                         this.notify();
                         return [];
                     }
-                    if (data && data.timestamp && localClearTs && data.timestamp <= localClearTs) {
+                    if (window._clearInFlight) {
                         return this.getAthletes();
                     }
                     if (data && Array.isArray(data.athletes) && data.athletes.length > 0) {
@@ -1432,6 +1439,10 @@
 
                         data.athletes.forEach(rawSrvAth => {
                             if (!rawSrvAth) return;
+                            const srvTs = Date.parse(rawSrvAth.updatedAt || rawSrvAth.syncedAt || rawSrvAth.createdAt || '') || 0;
+                            if (serverClearTs > 0 && srvTs > 0 && srvTs <= serverClearTs) {
+                                return;
+                            }
                             const srvAth = normalizeAthleteRecord(rawSrvAth);
                             const srvId = (srvAth.id || '').toString().trim();
                             const srvAthId = (srvAth.athleteId || '').toString().trim();
@@ -2382,24 +2393,24 @@
 
     // Cross-Device Real-Time Match Data Polling (/api/live-sync)
     async function pollLiveMatchDataFromServer() {
-        if (_isPushingLiveSync) return;
+        if (_isPushingLiveSync || window._clearInFlight) return;
         try {
             const res = await fetch('/api/live-sync?t=' + Date.now());
             if (!res.ok) return;
             const json = await res.json();
             if (!json || !json.success) return;
 
-            // If we pushed or cleared local changes more recently than server timestamp, skip overwrite
-            const localClearTs = Math.max(window._localLastClearTimestamp || 0, parseInt(localStorage.getItem('tkd_last_clear_ts') || '0', 10) || 0);
-            if (json.timestamp && json.timestamp <= Math.max(_lastServerSyncTimestamp, _lastPushedLocalTimestamp, localClearTs)) {
+            const serverClearTs = parseInt(localStorage.getItem('tkd_server_clear_ts') || '0', 10) || 0;
+            if (window._clearInFlight) {
                 return;
             }
-            _lastServerSyncTimestamp = json.timestamp || Date.now();
+            _lastServerSyncTimestamp = Math.max(_lastServerSyncTimestamp || 0, json.timestamp || Date.now());
 
             let updatedAny = false;
 
             // 0. Simultaneous Global Clear Event across devices
-            if (json.clearTimestamp && json.clearTimestamp > localClearTs) {
+            if (json.clearTimestamp && json.clearTimestamp > serverClearTs) {
+                localStorage.setItem('tkd_server_clear_ts', String(json.clearTimestamp));
                 window._localLastClearTimestamp = json.clearTimestamp;
                 localStorage.setItem('tkd_last_clear_ts', String(json.clearTimestamp));
                 localStorage.setItem('tkd_athletes', '[]');
@@ -2425,6 +2436,10 @@
                 let changed = false;
                 json.athletes.forEach(rawSrvAth => {
                     if (!rawSrvAth) return;
+                    const srvTs = Date.parse(rawSrvAth.updatedAt || rawSrvAth.syncedAt || rawSrvAth.createdAt || '') || 0;
+                    if (serverClearTs > 0 && srvTs > 0 && srvTs <= serverClearTs) {
+                        return;
+                    }
                     const srvAth = normalizeAthleteRecord(rawSrvAth);
                     const srvId = (srvAth.id || '').toString().trim();
                     const srvAthId = (srvAth.athleteId || '').toString().trim();
@@ -5288,7 +5303,7 @@ const ALL_CATEGORIES_REGISTRY = {};
         const displayedList = (activeEventTab === 'upcoming' ? upcomingTournaments : pastTournaments);
 
         container.innerHTML = `
-            <div class="space-y-6 animate-fade-in max-w-5xl mx-auto py-4">
+            <div class="space-y-6 animate-fade-in max-w-5xl mx-auto py-4" id="events-list-root">
                 
                 <!-- Filter Tabs: UPCOMING EVENTS / PAST EVENTS -->
                 <div class="event-tabs-wrapper">
@@ -5328,6 +5343,9 @@ const ALL_CATEGORIES_REGISTRY = {};
                                         <span class="flex items-center gap-1.5">
                                             <i class="fa-solid fa-location-dot text-blue-600"></i>
                                             <strong class="text-slate-900">Venue:</strong> <span class="text-slate-600">${t.venue}</span>
+                                        </span>
+                                        <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200 text-xs font-bold">
+                                            <i class="fa-solid fa-user-ninja text-[10px]"></i> ${store.getAthletesForTournament ? store.getAthletesForTournament(t.id).length : 0} Registered Athletes
                                         </span>
                                     </div>
 
@@ -11207,14 +11225,27 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                 store.notify();
 
                 // 3. Delete on server (await completion before re-syncing)
-                await Promise.allSettled([
-                    fetch('/api/athletes', { method: 'DELETE' }),
-                    fetch('/api/live-sync', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ athletes: [], competitors: [], brackets: {}, divisionCourts: {}, clearAll: true })
-                    })
-                ]);
+                window._clearInFlight = true;
+                try {
+                    const [delRes] = await Promise.allSettled([
+                        fetch('/api/athletes', { method: 'DELETE' }),
+                        fetch('/api/live-sync', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ athletes: [], competitors: [], brackets: {}, divisionCourts: {}, clearAll: true })
+                        })
+                    ]);
+                    if (delRes && delRes.status === 'fulfilled' && delRes.value && delRes.value.ok) {
+                        try {
+                            const dJson = await delRes.value.json();
+                            if (dJson && dJson.clearTimestamp) {
+                                localStorage.setItem('tkd_server_clear_ts', String(dJson.clearTimestamp));
+                            }
+                        } catch (e) {}
+                    }
+                } finally {
+                    window._clearInFlight = false;
+                }
 
                 // 4. Notify draws iframe
                 const drawsIframe = document.getElementById('tkd-draws-iframe');
@@ -11225,6 +11256,19 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                 if (typeof showToast === 'function') showToast('All athletes and tournament draws have been cleared successfully across all devices.', 'success');
 
                 // 5. Re-render UI (counts immediately reset to 0)
+                const mainContainer = document.getElementById('main-content');
+                const currentUser = store.getCurrentUser();
+                if (currentUser && currentUser.role === 'organizer') {
+                    renderOrganizerDashboard(mainContainer, 'athletes', currentUser);
+                } else if (currentUser && currentUser.role === 'admin') {
+                    renderAdminDashboard(mainContainer, 'athletes', currentUser);
+                }
+            });
+
+            // Sync from Server button handler
+            document.getElementById('btn-sync-server-athletes-roster')?.addEventListener('click', async () => {
+                const updated = await store.syncAthletesWithServer();
+                if (typeof showToast === 'function') showToast(`Synced ${(updated || []).length} athlete(s) from server.`, 'success');
                 const mainContainer = document.getElementById('main-content');
                 const currentUser = store.getCurrentUser();
                 if (currentUser && currentUser.role === 'organizer') {
@@ -11323,6 +11367,9 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                         <p class="text-xs text-slate-600 font-medium">Athletes registered for <strong class="text-slate-800">${tournTitle}</strong> with Belt ranks and weigh-in scale checks.</p>
                     </div>
                     <div class="flex flex-wrap gap-2">
+                        <button class="tkd-btn tkd-btn-xs tkd-btn-outline font-bold text-emerald-700 border-emerald-300 hover:bg-emerald-50" id="btn-sync-server-athletes-roster" title="Pull newly synced athletes from Kukkiwon Portal / server">
+                            <i class="fa-solid fa-cloud-arrow-down me-1.5"></i>Sync Server
+                        </button>
                         <label class="tkd-btn tkd-btn-xs tkd-btn-outline font-bold cursor-pointer" title="Import athletes from JSON file">
                             <i class="fa-solid fa-file-import me-1.5 text-blue-600"></i>Import Roster
                             <input type="file" id="input-import-ath-roster-json" accept=".json" style="display: none;">
@@ -12813,8 +12860,8 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
     window._weighInFilter = window._weighInFilter || {
         discipline: 'Kyorugi',
         tier: 'all',
-        division: 'senior',
-        gender: 'Male',
+        division: 'all',
+        gender: 'all',
         weightClass: 'all',
         categoryCode: ''
     };
@@ -12998,8 +13045,10 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
         };
 
         const currentDisc = activeFilter.discipline || 'Kyorugi';
-        const currentDiv = activeFilter.division || 'senior';
-        const currentGen = activeFilter.gender || 'Male';
+        const currentDiv = activeFilter.division || 'all';
+        const tileDiv = (currentDiv && currentDiv !== 'all') ? currentDiv : 'senior';
+        const currentGen = activeFilter.gender || 'all';
+        const tileGen = (currentGen && currentGen !== 'all') ? currentGen : 'Male';
         const currentTier = (activeFilter.tier || 'all').toLowerCase();
         const currentSubType = activeFilter.subType || (currentDisc === 'Poomsae' ? 'individual' : (currentDisc === 'Virtual Taekwondo' || currentDisc === 'Virtual TKD' ? 'individual' : (currentDisc === 'Speed Kicking' ? 'individual' : (currentDisc === 'Kyukpa' || currentDisc === 'Breaking' ? 'ebreaking' : 'all'))));
 
@@ -13012,12 +13061,12 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
         let freshersCategories = [];
 
         if (currentDisc === 'Kyorugi' || currentDisc === 'all') {
-            const rawKList = (window.TKD_KYORUGI_CATEGORIES || {})[currentDiv]?.[currentGen] || [];
+            const rawKList = (window.TKD_KYORUGI_CATEGORIES || {})[tileDiv]?.[tileGen] || [];
             
             // 1. REGULAR COPY of each weight class
             regularCategories = rawKList.map(item => {
                 const regCode = item.regularCode;
-                const athCount = athletes.filter(a => athleteMatchesCategoryOption(a, { ...item, code: regCode, tier: 'Regular', gender: currentGen }, 'regular', currentDiv, currentGen)).length;
+                const athCount = athletes.filter(a => athleteMatchesCategoryOption(a, { ...item, code: regCode, tier: 'Regular', gender: tileGen }, 'regular', tileDiv, tileGen)).length;
 
                 return {
                     id: item.id + '-reg',
@@ -13038,7 +13087,7 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
             // 2. FRESHERS COPY of each weight class
             freshersCategories = rawKList.map(item => {
                 const frCode = item.freshersCode;
-                const athCount = athletes.filter(a => athleteMatchesCategoryOption(a, { ...item, code: frCode, tier: 'Freshers', gender: currentGen }, 'freshers', currentDiv, currentGen)).length;
+                const athCount = athletes.filter(a => athleteMatchesCategoryOption(a, { ...item, code: frCode, tier: 'Freshers', gender: tileGen }, 'freshers', tileDiv, tileGen)).length;
 
                 return {
                     id: item.id + '-fr',
@@ -13057,10 +13106,10 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
             });
 
             regularGroups = [
-                { id: 'kyorugi', title: 'Kyorugi', label: 'SELECT WEIGHT CLASS (' + currentGen.toUpperCase() + ' - REGULAR) *', items: regularCategories }
+                { id: 'kyorugi', title: 'Kyorugi', label: 'SELECT WEIGHT CLASS (' + tileGen.toUpperCase() + ' • ' + tileDiv.toUpperCase() + ' - REGULAR) *', items: regularCategories }
             ];
             freshersGroups = [
-                { id: 'kyorugi', title: 'Kyorugi', label: 'SELECT WEIGHT CLASS (' + currentGen.toUpperCase() + ' - FRESHERS) *', items: freshersCategories }
+                { id: 'kyorugi', title: 'Kyorugi', label: 'SELECT WEIGHT CLASS (' + tileGen.toUpperCase() + ' • ' + tileDiv.toUpperCase() + ' - FRESHERS) *', items: freshersCategories }
             ];
         } else if (currentDisc === 'Poomsae') {
             const pObj = (window.TKD_POOMSAE_CATEGORIES || {});
@@ -13265,7 +13314,7 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                         return false;
                     }
                 }
-                if (currentDiv && currentDisc === 'Kyorugi') {
+                if (currentDiv && currentDiv !== 'all' && currentDisc === 'Kyorugi') {
                     const aDiv = (a.division || a.category || '').toLowerCase();
                     const code = (a.categoryCode || '').toUpperCase();
                     let divMatch = false;
@@ -13276,7 +13325,7 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                     else if (currentDiv === 'senior') divMatch = aDiv === 'senior' || code.includes('-SEN-') || aDiv.includes('senior') || (a.age && a.age >= 17);
                     if (!divMatch && !aDiv.includes(currentDiv)) return false;
                 }
-                if (currentGen) {
+                if (currentGen && currentGen !== 'all') {
                     const isMix = (a.categoryCode || '').includes('-MIX-') || (a.categoryCode || '').includes('-PAIR-');
                     if (!isMix && a.gender && a.gender.toLowerCase() !== currentGen.toLowerCase()) return false;
                 }
@@ -13452,6 +13501,9 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                                         Gender:
                                     </label>
                                     <div class="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-1">
+                                        <button type="button" class="weighin-gender-btn px-3 py-1 rounded-md text-xs font-bold transition-all ${currentGen === 'all' ? 'bg-white text-blue-600 shadow-xs' : 'text-slate-600'}" data-gender="all">
+                                            All
+                                        </button>
                                         <button type="button" class="weighin-gender-btn px-3 py-1 rounded-md text-xs font-bold transition-all ${currentGen === 'Male' ? 'bg-white text-blue-600 shadow-xs' : 'text-slate-600'}" data-gender="Male">
                                             Male
                                         </button>
@@ -13467,22 +13519,27 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                                 <label class="block text-[11px] font-bold uppercase tracking-wider text-slate-600">
                                     Kyorugi Age Division *
                                 </label>
-                                <div class="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                                <div class="grid grid-cols-2 sm:grid-cols-6 gap-2">
                                     ${[
+                                        { id: 'all', label: 'ALL DIVISIONS', sub: `${athletes.filter(a => (a.discipline || 'Kyorugi') === 'Kyorugi').length} aths` },
                                         { id: 'children', label: 'CHILDREN', sub: 'Under 8 Years' },
                                         { id: 'sub-junior', label: 'SUB-JUNIOR', sub: 'Ages 8–11' },
                                         { id: 'cadet', label: 'CADET', sub: 'Ages 12–14' },
                                         { id: 'junior', label: 'JUNIOR', sub: 'Ages 15–17' },
                                         { id: 'senior', label: 'SENIOR', sub: 'Ages 18+' }
-                                    ].map(div => `
+                                    ].map(div => {
+                                        const divCount = div.id === 'all'
+                                            ? athletes.filter(a => (a.discipline || 'Kyorugi') === 'Kyorugi').length
+                                            : athletes.filter(a => (a.discipline || 'Kyorugi') === 'Kyorugi' && (a.division || '').toLowerCase() === div.id).length;
+                                        return `
                                         <div class="weighin-div-btn p-2 rounded-lg border cursor-pointer text-center transition-all ${currentDiv === div.id
                                             ? 'border-blue-600 bg-blue-50 text-blue-700 font-bold ring-1 ring-blue-600'
                                             : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'
                                         }" data-div="${div.id}">
-                                            <span class="text-xs block">${div.label}</span>
+                                            <span class="text-xs block font-bold">${div.label} ${divCount > 0 && div.id !== 'all' ? `<span class="text-[10px] text-blue-600">(${divCount})</span>` : ''}</span>
                                             <span class="text-[10px] text-slate-500 block">${div.sub}</span>
-                                        </div>
-                                    `).join('')}
+                                        </div>`;
+                                    }).join('')}
                                 </div>
                             </div>
                         </div>
@@ -18428,12 +18485,17 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                 store.athletes = [];
                 if (typeof store.notify === 'function') store.notify();
             }
-            fetch('/api/athletes', { method: 'DELETE' }).catch(() => {});
-            fetch('/api/live-sync', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ athletes: [], competitors: [], brackets: {}, divisionCourts: {}, clearAll: true })
-            }).catch(() => {});
+            window._clearInFlight = true;
+            Promise.allSettled([
+                fetch('/api/athletes', { method: 'DELETE' }).then(r => r.json()).then(d => {
+                    if (d && d.clearTimestamp) localStorage.setItem('tkd_server_clear_ts', String(d.clearTimestamp));
+                }),
+                fetch('/api/live-sync', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ athletes: [], competitors: [], brackets: {}, divisionCourts: {}, clearAll: true })
+                })
+            ]).finally(() => { window._clearInFlight = false; });
             const mainContainer = document.getElementById('main-content');
             const currentUser = (typeof store !== 'undefined') ? store.getCurrentUser() : null;
             if (currentUser && currentUser.role === 'organizer' && typeof renderOrganizerDashboard === 'function') {
@@ -20239,6 +20301,9 @@ ${templateBg ? `
         init() {
             this.bindEvents();
             this.render();
+            if (typeof store !== 'undefined' && typeof store.syncAthletesWithServer === 'function') {
+                store.syncAthletesWithServer().catch(() => {});
+            }
 
             store.subscribe(() => {
                 if (this._renderDebounce) cancelAnimationFrame(this._renderDebounce);

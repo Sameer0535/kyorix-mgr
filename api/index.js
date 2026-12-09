@@ -3,6 +3,13 @@ const path = require('path');
 const url = require('url');
 const os = require('os');
 
+let blobSdk = null;
+try {
+    blobSdk = require('@vercel/blob');
+} catch (e) {
+    blobSdk = null;
+}
+
 const IS_VERCEL = !!process.env.VERCEL;
 const DATA_DIR = IS_VERCEL ? os.tmpdir() : path.join(__dirname, '../data');
 const PAYMENTS_FILE = path.join(DATA_DIR, 'payments.json');
@@ -254,7 +261,7 @@ function getAthletesServer() {
 
 function saveAthletesServer(athletes) {
     _memAthletes = athletes;
-    _lastSyncTimestamp = Date.now();
+    _lastSyncTimestamp = Math.max(Date.now(), _lastSyncTimestamp + 1);
     try {
         fs.writeFileSync(ATHLETES_FILE, JSON.stringify(athletes, null, 2), 'utf8');
         return true;
@@ -262,6 +269,281 @@ function saveAthletesServer(athletes) {
         console.error('Error saving athletes to file:', e);
         return true;
     }
+}
+
+// =========================================================================
+// DURABLE VERCEL BLOB STORAGE (Cross-container persistence for serverless)
+// =========================================================================
+const BLOB_ATHLETES_PREFIX = 'kyorix/athletes/';
+const BLOB_CLEAR_STATE_PATH = 'kyorix/clear-state.json';
+const BLOB_BRACKETS_PATH = 'kyorix/brackets.json';
+const BLOB_COMPETITORS_PATH = 'kyorix/competitors.json';
+const BLOB_COURTS_PATH = 'kyorix/courts.json';
+const _blobJsonCache = new Map();
+
+function isBlobEnabled() {
+    return !!(blobSdk && process.env.BLOB_READ_WRITE_TOKEN);
+}
+
+function athleteBlobPath(a) {
+    const rawId = (a && (a.id || a.kyorixAthleteId || a.athleteId || a.localAthleteId)) || ('ath-' + Date.now().toString(36));
+    const safe = String(rawId).trim().replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 120) || 'unknown';
+    return BLOB_ATHLETES_PREFIX + safe + '.json';
+}
+
+async function readBlobStreamJson(result) {
+    if (!result || !result.stream) return null;
+    if (typeof Response === 'function') {
+        const txt = await new Response(result.stream).text();
+        return txt ? JSON.parse(txt) : null;
+    }
+    const chunks = [];
+    for await (const chunk of result.stream) {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    }
+    const str = Buffer.concat(chunks).toString('utf8');
+    return str ? JSON.parse(str) : null;
+}
+
+async function blobReadJson(pathname) {
+    if (!isBlobEnabled()) return null;
+    try {
+        const res = await blobSdk.get(pathname, { access: 'private', useCache: false });
+        if (!res || res.statusCode === 304 || !res.stream) return null;
+        return await readBlobStreamJson(res);
+    } catch (e) {
+        if (e && (e.name === 'BlobNotFoundError' || e.statusCode === 404 || /not found/i.test(e.message || ''))) {
+            return null;
+        }
+        console.warn('[BLOB] Read error for', pathname, e.message);
+        return null;
+    }
+}
+
+async function blobWriteJson(pathname, data) {
+    if (!isBlobEnabled()) return null;
+    try {
+        return await blobSdk.put(pathname, JSON.stringify(data), {
+            access: 'private',
+            addRandomSuffix: false,
+            allowOverwrite: true,
+            contentType: 'application/json'
+        });
+    } catch (e) {
+        console.warn('[BLOB] Write error for', pathname, e.message);
+        return null;
+    }
+}
+
+async function blobListPrefix(prefix) {
+    if (!isBlobEnabled()) return [];
+    const allBlobs = [];
+    let cursor = undefined;
+    try {
+        do {
+            const page = await blobSdk.list({ prefix, cursor, limit: 1000 });
+            if (page && Array.isArray(page.blobs)) {
+                allBlobs.push(...page.blobs);
+            }
+            cursor = (page && page.hasMore && page.cursor) ? page.cursor : undefined;
+        } while (cursor);
+    } catch (e) {
+        console.warn('[BLOB] List error for', prefix, e.message);
+    }
+    return allBlobs;
+}
+
+async function blobDeleteAllByPrefix(prefix) {
+    if (!isBlobEnabled()) return;
+    const blobs = await blobListPrefix(prefix);
+    if (blobs.length === 0) return;
+    const urls = blobs.map(b => b.url || b.pathname).filter(Boolean);
+    for (let i = 0; i < urls.length; i += 100) {
+        try {
+            await blobSdk.del(urls.slice(i, i + 100));
+        } catch (e) {
+            console.warn('[BLOB] Delete batch error:', e.message);
+        }
+    }
+}
+
+async function syncClearStateFromBlob() {
+    if (!isBlobEnabled()) return { clearTimestamp: _lastClearTimestamp, timestamp: _lastSyncTimestamp };
+    const st = await blobReadJson(BLOB_CLEAR_STATE_PATH);
+    if (st && typeof st === 'object') {
+        if (typeof st.clearTimestamp === 'number' && st.clearTimestamp > _lastClearTimestamp) {
+            _lastClearTimestamp = st.clearTimestamp;
+        }
+        if (typeof st.timestamp === 'number' && st.timestamp > _lastSyncTimestamp) {
+            _lastSyncTimestamp = st.timestamp;
+        }
+        return st;
+    }
+    return { clearTimestamp: _lastClearTimestamp, timestamp: _lastSyncTimestamp };
+}
+
+async function getAthletesServerAsync() {
+    if (!isBlobEnabled()) return getAthletesServer();
+    try {
+        const [blobs, clearState] = await Promise.all([
+            blobListPrefix(BLOB_ATHLETES_PREFIX),
+            syncClearStateFromBlob()
+        ]);
+        const clearTs = (clearState && clearState.clearTimestamp) || _lastClearTimestamp || 0;
+        const activePaths = new Set(blobs.map(b => b.pathname));
+        for (const cachedKey of Array.from(_blobJsonCache.keys())) {
+            if (!activePaths.has(cachedKey)) _blobJsonCache.delete(cachedKey);
+        }
+
+        let maxUploadMs = 0;
+        const toFetch = [];
+        for (const b of blobs) {
+            const upMs = b.uploadedAt ? new Date(b.uploadedAt).getTime() : 0;
+            if (clearTs && upMs && upMs < clearTs - 2000) continue;
+            if (upMs > maxUploadMs) maxUploadMs = upMs;
+            const cached = _blobJsonCache.get(b.pathname);
+            if (!cached || cached.uploadedAtMs !== upMs) {
+                toFetch.push({ blob: b, upMs });
+            }
+        }
+
+        const BATCH = 15;
+        for (let i = 0; i < toFetch.length; i += BATCH) {
+            const slice = toFetch.slice(i, i + BATCH);
+            await Promise.all(slice.map(async ({ blob, upMs }) => {
+                const parsed = await blobReadJson(blob.url || blob.pathname);
+                if (parsed && typeof parsed === 'object') {
+                    _blobJsonCache.set(blob.pathname, { uploadedAtMs: upMs, data: parsed });
+                }
+            }));
+        }
+
+        const map = new Map();
+        for (const b of blobs) {
+            const upMs = b.uploadedAt ? new Date(b.uploadedAt).getTime() : 0;
+            if (clearTs && upMs && upMs < clearTs - 2000) continue;
+            const entry = _blobJsonCache.get(b.pathname);
+            const ath = entry && entry.data;
+            if (ath && (ath.id || ath.athleteId || ath.name)) {
+                const key = (ath.id || ath.kyorixAthleteId || ath.athleteId || b.pathname).toString();
+                map.set(key, ath);
+            }
+        }
+
+        const result = Array.from(map.values()).sort((a, b) => {
+            const ta = Date.parse(a.updatedAt || a.syncedAt || a.createdAt || 0) || 0;
+            const tb = Date.parse(b.updatedAt || b.syncedAt || b.createdAt || 0) || 0;
+            return tb - ta;
+        });
+
+        _memAthletes = result;
+        if (maxUploadMs > _lastSyncTimestamp) _lastSyncTimestamp = maxUploadMs;
+        try { fs.writeFileSync(ATHLETES_FILE, JSON.stringify(result, null, 2), 'utf8'); } catch (e) {}
+        return result;
+    } catch (err) {
+        console.warn('[BLOB] getAthletesServerAsync fallback:', err.message);
+        return getAthletesServer();
+    }
+}
+
+async function upsertAthleteBlobsAsync(athletesToWrite) {
+    if (!isBlobEnabled() || !Array.isArray(athletesToWrite) || athletesToWrite.length === 0) return;
+    const nowTs = Math.max(Date.now(), _lastSyncTimestamp + 1);
+    _lastSyncTimestamp = nowTs;
+    const BATCH = 10;
+    for (let i = 0; i < athletesToWrite.length; i += BATCH) {
+        const slice = athletesToWrite.slice(i, i + BATCH);
+        await Promise.all(slice.map(async (ath) => {
+            if (!ath) return;
+            const p = athleteBlobPath(ath);
+            const res = await blobWriteJson(p, ath);
+            const upMs = (res && res.uploadedAt) ? new Date(res.uploadedAt).getTime() : nowTs;
+            _blobJsonCache.set(p, { uploadedAtMs: upMs, data: ath });
+        }));
+    }
+    await blobWriteJson(BLOB_CLEAR_STATE_PATH, { clearTimestamp: _lastClearTimestamp, timestamp: _lastSyncTimestamp });
+}
+
+async function replaceAllAthletesAsync(athletesList) {
+    const list = Array.isArray(athletesList) ? athletesList : [];
+    const nowTs = Math.max(Date.now(), _lastSyncTimestamp + 1);
+    if (list.length === 0) {
+        _lastClearTimestamp = nowTs;
+        _lastSyncTimestamp = nowTs;
+        _blobJsonCache.clear();
+        saveAthletesServer([]);
+        _lastSyncTimestamp = nowTs;
+        if (isBlobEnabled()) {
+            await Promise.all([
+                blobDeleteAllByPrefix(BLOB_ATHLETES_PREFIX),
+                blobWriteJson(BLOB_CLEAR_STATE_PATH, { clearTimestamp: _lastClearTimestamp, timestamp: _lastSyncTimestamp })
+            ]);
+        }
+        return [];
+    }
+    saveAthletesServer(list);
+    if (isBlobEnabled()) {
+        await blobDeleteAllByPrefix(BLOB_ATHLETES_PREFIX);
+        await upsertAthleteBlobsAsync(list);
+    }
+    return list;
+}
+
+async function getBracketsServerAsync() {
+    if (!isBlobEnabled()) return getBracketsServer();
+    const data = await blobReadJson(BLOB_BRACKETS_PATH);
+    if (data && typeof data === 'object') {
+        _memBrackets = sanitizeBrackets(data);
+        try { fs.writeFileSync(BRACKETS_FILE, JSON.stringify(_memBrackets, null, 2), 'utf8'); } catch (e) {}
+        return _memBrackets;
+    }
+    return getBracketsServer();
+}
+
+async function saveBracketsServerAsync(incoming, isClearAll = false) {
+    const changed = saveBracketsServer(incoming, isClearAll);
+    if (isBlobEnabled() && (changed || isClearAll)) {
+        await blobWriteJson(BLOB_BRACKETS_PATH, isClearAll ? {} : _memBrackets);
+    }
+    return changed;
+}
+
+async function getCompetitorsServerAsync() {
+    if (!isBlobEnabled()) return getCompetitorsServer();
+    const data = await blobReadJson(BLOB_COMPETITORS_PATH);
+    if (Array.isArray(data)) {
+        _memCompetitors = sanitizeCompetitors(data);
+        try { fs.writeFileSync(COMPETITORS_FILE, JSON.stringify(_memCompetitors, null, 2), 'utf8'); } catch (e) {}
+        return _memCompetitors;
+    }
+    return getCompetitorsServer();
+}
+
+async function saveCompetitorsServerAsync(incoming, isClearAll = false) {
+    const changed = saveCompetitorsServer(incoming, isClearAll);
+    if (isBlobEnabled() && (changed || isClearAll)) {
+        await blobWriteJson(BLOB_COMPETITORS_PATH, isClearAll ? [] : _memCompetitors);
+    }
+    return changed;
+}
+
+async function getCourtsServerAsync() {
+    if (!isBlobEnabled()) return getCourtsServer();
+    const data = await blobReadJson(BLOB_COURTS_PATH);
+    if (data && typeof data === 'object') {
+        _memCourts = sanitizeCourts(data);
+        try { fs.writeFileSync(COURTS_FILE, JSON.stringify(_memCourts, null, 2), 'utf8'); } catch (e) {}
+        return _memCourts;
+    }
+    return getCourtsServer();
+}
+
+async function saveCourtsServerAsync(courts, isClearAll = false) {
+    const changed = saveCourtsServer(courts);
+    if (isBlobEnabled() && (changed || isClearAll)) {
+        await blobWriteJson(BLOB_COURTS_PATH, isClearAll ? {} : _memCourts);
+    }
+    return changed;
 }
 
 function getPayments() {
@@ -754,7 +1036,8 @@ module.exports = async function handler(req, res) {
                 error: 'Unauthorized: Invalid or missing X-Kyorix-API-Key header.'
             });
         }
-        const synced = getAthletesServer().filter(a => a && a.syncedFrom === 'kukkiwon-cup-championship');
+        const allAthletes = await getAthletesServerAsync();
+        const synced = allAthletes.filter(a => a && a.syncedFrom === 'kukkiwon-cup-championship');
         return sendJson(res, 200, {
             success: true,
             count: synced.length,
@@ -786,7 +1069,7 @@ module.exports = async function handler(req, res) {
                 });
             }
 
-            const currentAthletes = getAthletesServer();
+            const currentAthletes = await getAthletesServerAsync();
             const ingestedAthletes = [];
 
             for (const item of rawList) {
@@ -961,6 +1244,7 @@ module.exports = async function handler(req, res) {
             }
 
             saveAthletesServer(currentAthletes);
+            await upsertAthleteBlobsAsync(ingestedAthletes);
 
             const primarySynced = ingestedAthletes[0] || {};
             return sendJson(res, 200, {
@@ -1496,7 +1780,7 @@ module.exports = async function handler(req, res) {
 
     // 8. GET /api/athletes
     if (method === 'GET' && pathname === '/api/athletes') {
-        const athletes = getAthletesServer();
+        const athletes = await getAthletesServerAsync();
         const tournId = parsedUrl.query.tournId;
         const q = (parsedUrl.query.q || '').toLowerCase().trim();
         let filtered = athletes;
@@ -1529,9 +1813,7 @@ module.exports = async function handler(req, res) {
 
     // 8B. DELETE /api/athletes (clear all athletes)
     if (method === 'DELETE' && pathname === '/api/athletes') {
-        _lastClearTimestamp = Date.now();
-        saveAthletesServer([]);
-        _lastSyncTimestamp = _lastClearTimestamp;
+        await replaceAllAthletesAsync([]);
         return sendJson(res, 200, { success: true, count: 0, message: 'All athletes cleared successfully.', clearTimestamp: _lastClearTimestamp, timestamp: _lastSyncTimestamp });
     }
 
@@ -1540,22 +1822,17 @@ module.exports = async function handler(req, res) {
         try {
             const body = await parseJsonBody(req);
             if (Array.isArray(body)) {
-                if (body.length === 0) {
-                    _lastClearTimestamp = Date.now();
-                }
-                saveAthletesServer(body);
-                return sendJson(res, 200, { success: true, count: body.length, athletes: body, clearTimestamp: _lastClearTimestamp });
+                await replaceAllAthletesAsync(body);
+                return sendJson(res, 200, { success: true, count: body.length, athletes: body, clearTimestamp: _lastClearTimestamp, timestamp: _lastSyncTimestamp });
             }
             if (body && body.clearAll === true) {
-                _lastClearTimestamp = Date.now();
-                saveAthletesServer([]);
-                _lastSyncTimestamp = _lastClearTimestamp;
+                await replaceAllAthletesAsync([]);
                 return sendJson(res, 200, { success: true, count: 0, message: 'All athletes cleared successfully.', clearTimestamp: _lastClearTimestamp, timestamp: _lastSyncTimestamp });
             }
             if (!body || !body.name) {
                 return sendJson(res, 400, { success: false, error: 'Athlete name is required.' });
             }
-            const athletes = getAthletesServer();
+            const athletes = await getAthletesServerAsync();
             const athId = body.id || ('ath-' + Date.now().toString(36));
             const athIdx = athletes.findIndex(a => 
                 (body.id && a.id === body.id) ||
@@ -1584,6 +1861,7 @@ module.exports = async function handler(req, res) {
                 athletes.unshift(savedAth);
             }
             saveAthletesServer(athletes);
+            await upsertAthleteBlobsAsync([savedAth]);
             return sendJson(res, 201, { success: true, athlete: savedAth });
         } catch (err) {
             return sendJson(res, 500, { success: false, error: 'Failed to save athlete.' });
@@ -1596,7 +1874,7 @@ module.exports = async function handler(req, res) {
         try {
             const targetId = athPatchMatch[1];
             const body = await parseJsonBody(req);
-            const athletes = getAthletesServer();
+            const athletes = await getAthletesServerAsync();
             const idx = athletes.findIndex(a => a.id === targetId || a.athleteId === targetId);
             if (idx === -1) {
                 return sendJson(res, 404, { success: false, error: 'Athlete not found.' });
@@ -1607,6 +1885,7 @@ module.exports = async function handler(req, res) {
                 updatedAt: new Date().toISOString()
             };
             saveAthletesServer(athletes);
+            await upsertAthleteBlobsAsync([athletes[idx]]);
             return sendJson(res, 200, { success: true, athlete: athletes[idx] });
         } catch (err) {
             return sendJson(res, 500, { success: false, error: 'Failed to update athlete.' });
@@ -1615,7 +1894,7 @@ module.exports = async function handler(req, res) {
 
     // 11. GET /api/brackets
     if (method === 'GET' && pathname === '/api/brackets') {
-        const brackets = getBracketsServer();
+        const brackets = await getBracketsServerAsync();
         return sendJson(res, 200, { success: true, brackets, timestamp: _lastSyncTimestamp });
     }
 
@@ -1624,7 +1903,7 @@ module.exports = async function handler(req, res) {
         try {
             const body = await parseJsonBody(req);
             const brackets = body.brackets || body || {};
-            saveBracketsServer(brackets);
+            await saveBracketsServerAsync(brackets);
             return sendJson(res, 200, { success: true, timestamp: _lastSyncTimestamp });
         } catch (err) {
             return sendJson(res, 500, { success: false, error: 'Failed to save brackets.' });
@@ -1633,7 +1912,7 @@ module.exports = async function handler(req, res) {
 
     // 13. GET /api/competitors
     if (method === 'GET' && pathname === '/api/competitors') {
-        const competitors = getCompetitorsServer();
+        const competitors = await getCompetitorsServerAsync();
         return sendJson(res, 200, { success: true, competitors, timestamp: _lastSyncTimestamp });
     }
 
@@ -1642,7 +1921,7 @@ module.exports = async function handler(req, res) {
         try {
             const body = await parseJsonBody(req);
             const competitors = Array.isArray(body) ? body : (body.competitors || []);
-            saveCompetitorsServer(competitors);
+            await saveCompetitorsServerAsync(competitors);
             return sendJson(res, 200, { success: true, timestamp: _lastSyncTimestamp });
         } catch (err) {
             return sendJson(res, 500, { success: false, error: 'Failed to save competitors.' });
@@ -1651,7 +1930,7 @@ module.exports = async function handler(req, res) {
 
     // 15. GET /api/courts
     if (method === 'GET' && pathname === '/api/courts') {
-        const divisionCourts = getCourtsServer();
+        const divisionCourts = await getCourtsServerAsync();
         return sendJson(res, 200, { success: true, divisionCourts, timestamp: _lastSyncTimestamp });
     }
 
@@ -1660,7 +1939,7 @@ module.exports = async function handler(req, res) {
         try {
             const body = await parseJsonBody(req);
             const courts = body.divisionCourts || body || {};
-            saveCourtsServer(courts);
+            await saveCourtsServerAsync(courts);
             return sendJson(res, 200, { success: true, timestamp: _lastSyncTimestamp });
         } catch (err) {
             return sendJson(res, 500, { success: false, error: 'Failed to save courts.' });
@@ -1669,12 +1948,18 @@ module.exports = async function handler(req, res) {
 
     // 17. GET /api/live-sync
     if (method === 'GET' && pathname === '/api/live-sync') {
+        const [brackets, competitors, divisionCourts, athletes] = await Promise.all([
+            getBracketsServerAsync(),
+            getCompetitorsServerAsync(),
+            getCourtsServerAsync(),
+            getAthletesServerAsync()
+        ]);
         return sendJson(res, 200, {
             success: true,
-            brackets: getBracketsServer(),
-            competitors: getCompetitorsServer(),
-            divisionCourts: getCourtsServer(),
-            athletes: getAthletesServer(),
+            brackets,
+            competitors,
+            divisionCourts,
+            athletes,
             timestamp: _lastSyncTimestamp,
             clearTimestamp: _lastClearTimestamp
         });
@@ -1686,25 +1971,34 @@ module.exports = async function handler(req, res) {
             const body = await parseJsonBody(req);
             const isClearAll = !!(body && body.clearAll === true);
             if (isClearAll) {
-                _lastClearTimestamp = Date.now();
-                saveBracketsServer({}, true);
-                saveCompetitorsServer([], true);
-                saveCourtsServer({});
-                saveAthletesServer([]);
+                await Promise.all([
+                    saveBracketsServerAsync({}, true),
+                    saveCompetitorsServerAsync([], true),
+                    saveCourtsServerAsync({}, true),
+                    replaceAllAthletesAsync([])
+                ]);
             } else {
-                if (body.brackets) saveBracketsServer(body.brackets, false);
-                if (body.competitors) saveCompetitorsServer(body.competitors, false);
-                if (body.divisionCourts) saveCourtsServer(body.divisionCourts);
-                if (body.athletes) saveAthletesServer(body.athletes);
+                const ops = [];
+                if (body.brackets) ops.push(saveBracketsServerAsync(body.brackets, false));
+                if (body.competitors) ops.push(saveCompetitorsServerAsync(body.competitors, false));
+                if (body.divisionCourts) ops.push(saveCourtsServerAsync(body.divisionCourts, false));
+                if (body.athletes) ops.push(replaceAllAthletesAsync(body.athletes));
+                await Promise.all(ops);
             }
+            const [brackets, competitors, divisionCourts, athletes] = await Promise.all([
+                getBracketsServerAsync(),
+                getCompetitorsServerAsync(),
+                getCourtsServerAsync(),
+                getAthletesServerAsync()
+            ]);
             return sendJson(res, 200, {
                 success: true,
                 timestamp: _lastSyncTimestamp,
                 clearTimestamp: _lastClearTimestamp,
-                brackets: getBracketsServer(),
-                competitors: getCompetitorsServer(),
-                divisionCourts: getCourtsServer(),
-                athletes: getAthletesServer()
+                brackets,
+                competitors,
+                divisionCourts,
+                athletes
             });
         } catch (err) {
             return sendJson(res, 500, { success: false, error: 'Failed to sync live data.' });
