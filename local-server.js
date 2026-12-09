@@ -511,6 +511,110 @@ function normalizeIncomingGender(rawGender) {
     return 'Male';
 }
 
+function slugifyAcademyKey(name) {
+    return String(name || '')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 40) || 'academy';
+}
+
+function isIndividualAcademyName(name) {
+    const low = String(name || '').trim().toLowerCase();
+    return !low || low === 'independent' || low === 'independent competitor' || low === 'individual competitor' || low === 'individual (unattached)' || low === 'individual';
+}
+
+function buildAcademyCode(name, explicitCode) {
+    if (explicitCode && String(explicitCode).trim()) return String(explicitCode).trim().toUpperCase();
+    const words = String(name || '').trim().split(/\s+/).filter(Boolean);
+    if (words.length === 0) return 'IND';
+    const initials = words.map(w => w[0]).join('').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    return (initials || words[0].slice(0, 4)).slice(0, 4).toUpperCase();
+}
+
+function computeAgeFromDob(dobStr) {
+    if (!dobStr) return null;
+    try {
+        const dob = new Date(dobStr);
+        if (isNaN(dob.getTime())) return null;
+        const now = new Date();
+        let age = now.getFullYear() - dob.getFullYear();
+        const m = now.getMonth() - dob.getMonth();
+        if (m < 0 || (m === 0 && now.getDate() < dob.getDate())) age--;
+        return age >= 0 && age < 120 ? age : null;
+    } catch (e) {
+        return null;
+    }
+}
+
+function mapBeltRankToId(beltRank) {
+    const b = String(beltRank || '').toLowerCase();
+    if (b.includes('white')) return 'white';
+    if (b.includes('yellow')) return 'yellow';
+    if (b.includes('green')) return 'green';
+    if (b.includes('blue')) return 'blue';
+    if (b.includes('red')) return 'red';
+    if (b.includes('poom')) return 'poom-1';
+    if (b.includes('4') || b.includes('5') || b.includes('6') || b.includes('7') || b.includes('8') || b.includes('9') || b.includes('master')) return 'dan-4';
+    if (b.includes('3')) return 'dan-3';
+    if (b.includes('2')) return 'dan-2';
+    if (b.includes('dan') || b.includes('black')) return 'dan-1';
+    return 'dan-1';
+}
+
+function deriveSyncedDiscipline(item, catText, wtText, catCode) {
+    const explicit = String(item.discipline || '').trim().toLowerCase();
+    const code = String(catCode || '').toUpperCase();
+    const combined = `${explicit} ${catText} ${wtText}`.toLowerCase();
+    if (code.startsWith('PO-') || combined.includes('poomsae') || combined.includes('recognised individual') || combined.includes('mix pair') || combined.includes('recognised team')) return 'Poomsae';
+    if (code.startsWith('BRK-') || combined.includes('kyukpa') || combined.includes('breaking') || combined.includes('knife hand') || combined.includes('jireugi')) return 'Kyukpa';
+    if (code.startsWith('SK-') || combined.includes('speed kicking') || combined.includes('front kick') || combined.includes('round house') || combined.includes('turning kick')) return 'Speed Kicking';
+    if (code.startsWith('VT-') || combined.includes('virtual')) return 'Virtual Taekwondo';
+    return 'Kyorugi';
+}
+
+function deriveSyncedTier(item, catText, wtText, catCode, beltRank) {
+    const explicit = String(item.tier || '').trim().toLowerCase();
+    if (explicit === 'freshers' || explicit === 'fresher') return 'freshers';
+    if (explicit === 'regular') return 'regular';
+    const code = String(catCode || '').toUpperCase();
+    if (code.includes('-FR-') || code.startsWith('PO-IND-FR') || code.startsWith('PO-PAIR-FR') || code.startsWith('PO-TEAM-FR')) return 'freshers';
+    if (code.includes('-REG-')) return 'regular';
+    const combined = `${catText} ${wtText}`.toLowerCase();
+    if (combined.includes('fresher')) return 'freshers';
+    if (combined.includes('regular')) return 'regular';
+    const b = String(beltRank || '').toLowerCase();
+    if (/white|yellow|green|blue|red|orange|purple|brown|kup|geup|color/.test(b) && !/black|dan|poom/.test(b)) {
+        return 'freshers';
+    }
+    return 'regular';
+}
+
+function deriveSyncedDivision(item, catText, wtText, catCode, age) {
+    const explicit = String(item.division || '').trim().toLowerCase();
+    if (['children', 'sub-junior', 'cadet', 'junior', 'senior'].includes(explicit)) return explicit;
+    const code = String(catCode || '').toUpperCase();
+    if (code.includes('-CHI-') || code.includes('-CHILD-')) return 'children';
+    if (code.includes('-SUB-') || code.includes('-SUBJUN-')) return 'sub-junior';
+    if (code.includes('-CAD-')) return 'cadet';
+    if (code.includes('-JUN-') && !code.includes('SUBJUN')) return 'junior';
+    if (code.includes('-SEN-') || code.includes('-U30') || code.includes('-A30') || code.includes('-MAS')) return 'senior';
+    const combined = `${explicit} ${catText} ${wtText}`.toLowerCase();
+    if (combined.includes('sub-junior') || combined.includes('sub junior') || combined.includes('subjun')) return 'sub-junior';
+    if (combined.includes('children') || combined.includes('under 8') || combined.includes('under 12')) return 'children';
+    if (combined.includes('cadet')) return 'cadet';
+    if (combined.includes('junior') && !combined.includes('sub')) return 'junior';
+    if (combined.includes('senior') || combined.includes('over 17') || combined.includes('18+') || combined.includes('master')) return 'senior';
+    if (typeof age === 'number') {
+        if (age < 8) return 'children';
+        if (age <= 11) return 'sub-junior';
+        if (age <= 14) return 'cadet';
+        if (age <= 17) return 'junior';
+        return 'senior';
+    }
+    return 'senior';
+}
+
 function normalizeSyncedStatus(rawStatus, existingStatus) {
     if (existingStatus === 'Passed') return 'Passed';
     const s = String(rawStatus || '').trim().toUpperCase();
@@ -681,8 +785,31 @@ const server = http.createServer(async (req, res) => {
                 const incomingWeightKg = item.weightKg !== undefined && item.weightKg !== null && item.weightKg !== ''
                     ? item.weightKg
                     : (item.measuredWeight !== undefined ? item.measuredWeight : (existing ? (existing.weightKg ?? existing.measuredWeight ?? null) : null));
+                const numericWeight = (incomingWeightKg !== null && incomingWeightKg !== '' && !isNaN(parseFloat(incomingWeightKg)))
+                    ? parseFloat(incomingWeightKg)
+                    : (existing && existing.weight ? existing.weight : null);
                 const incomingPaymentStatus = (item.paymentStatus || (existing && existing.paymentStatus) || 'Paid').toString().trim();
                 const resolvedStatus = normalizeSyncedStatus(item.status, existing && existing.status);
+
+                const rawCatText = (item.category || item.categoryName || item.ageCategory || (existing && existing.category) || '').toString().trim();
+                const incomingCatCode = (item.categoryCode || (existing && existing.categoryCode) || '').toString().trim().toUpperCase();
+                const computedAge = computeAgeFromDob(dob) ?? (existing && typeof existing.age === 'number' ? existing.age : null);
+                const resolvedDiscipline = deriveSyncedDiscipline(item, rawCatText, incomingWeightClass, incomingCatCode);
+                const resolvedTier = deriveSyncedTier(item, rawCatText, incomingWeightClass, incomingCatCode, beltRank);
+                const resolvedDivision = deriveSyncedDivision(item, rawCatText, incomingWeightClass, incomingCatCode, computedAge);
+                const resolvedBeltId = mapBeltRankToId(beltRank);
+                const divDisplayMap = {
+                    'children': 'Children',
+                    'sub-junior': 'Sub-Junior',
+                    'cadet': 'Cadet',
+                    'junior': 'Junior',
+                    'senior': 'Senior'
+                };
+                const resolvedCategory = rawCatText || deduceCategoryFromDob(dob, gender) || `${divDisplayMap[resolvedDivision] || 'Senior'} ${gender}`;
+                const isIndAcad = isIndividualAcademyName(academy);
+                const existingDojangId = existing && existing.dojangId && existing.dojangId !== 'ind-competitor' ? existing.dojangId : '';
+                const resolvedDojangId = isIndAcad ? 'ind-competitor' : (existingDojangId || ('dojang-' + slugifyAcademyKey(academy)));
+                const resolvedDojangCode = isIndAcad ? 'IND' : buildAcademyCode(academy, item.academyCode || item.dojangCode || (existing && existing.dojangCode));
 
                 const idempotencyKeys = Array.from(new Set([
                     ...(existing && Array.isArray(existing.idempotencyKeys) ? existing.idempotencyKeys : []),
@@ -709,9 +836,11 @@ const server = http.createServer(async (req, res) => {
                     gender: gender,
                     dateOfBirth: dob,
                     dob: dob,
+                    age: computedAge,
                     beltRank: beltRank,
                     beltName: beltName,
                     belt: beltName,
+                    beltId: resolvedBeltId,
                     rank: beltRank,
                     kukkiwonDanNumber: kukkiwonDan,
                     kukkiwonId: kukkiwonDan,
@@ -719,16 +848,23 @@ const server = http.createServer(async (req, res) => {
                     athleteKukkiwonId: kukkiwonDan,
                     kukkiwonNo: kukkiwonDan,
                     academyName: academy,
-                    dojangName: academy,
-                    club: academy,
-                    dojangId: (existing && existing.dojangId) || 'ind-competitor',
-                    category: item.category || (existing && existing.category) || deduceCategoryFromDob(dob, gender),
+                    dojangName: isIndAcad ? 'Individual Competitor' : academy,
+                    club: isIndAcad ? 'Individual Competitor' : academy,
+                    dojangId: resolvedDojangId,
+                    dojangCode: resolvedDojangCode,
+                    isIndividual: isIndAcad,
+                    discipline: resolvedDiscipline,
+                    tier: resolvedTier,
+                    division: resolvedDivision,
+                    category: resolvedCategory,
+                    categoryCode: incomingCatCode,
                     weightClass: incomingWeightClass,
                     weightCategory: (item.weightCategory || incomingWeightClass || '').toString().trim(),
                     weightKg: incomingWeightKg,
+                    weight: numericWeight,
                     status: resolvedStatus,
                     weighInStatus: (existing && existing.weighInStatus === 'Passed') ? 'Passed' : 'Pending',
-                    measuredWeight: (existing && existing.measuredWeight) || incomingWeightKg || null,
+                    measuredWeight: (existing && existing.measuredWeight) || numericWeight || incomingWeightKg || null,
                     paymentStatus: incomingPaymentStatus,
                     feeStatus: incomingPaymentStatus,
                     tournId: item.tournId || 'tourn-kukkiwon-2026',

@@ -106,6 +106,294 @@
     };
     const SEED_FEE_NOTIFICATIONS = [];
 
+    function slugifyAcademyKeyClient(name) {
+        return String(name || '')
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, '-')
+            .replace(/^-+|-+$/g, '')
+            .slice(0, 40) || 'academy';
+    }
+
+    function isIndividualAcademyNameClient(name) {
+        const low = String(name || '').trim().toLowerCase();
+        return !low || low === 'independent' || low === 'independent competitor' || low === 'individual competitor' || low === 'individual (unattached)' || low === 'individual';
+    }
+
+    function buildAcademyCodeClient(name, explicitCode) {
+        if (explicitCode && String(explicitCode).trim() && String(explicitCode).trim().toUpperCase() !== 'IND') {
+            return String(explicitCode).trim().toUpperCase();
+        }
+        const words = String(name || '').trim().split(/\s+/).filter(Boolean);
+        if (words.length === 0) return 'IND';
+        const initials = words.map(w => w[0]).join('').toUpperCase().replace(/[^A-Z0-9]/g, '');
+        return (initials || words[0].slice(0, 4)).slice(0, 4).toUpperCase();
+    }
+
+    function computeAgeFromDobClient(dobStr) {
+        if (!dobStr) return null;
+        try {
+            const dob = new Date(dobStr);
+            if (isNaN(dob.getTime())) return null;
+            const now = new Date();
+            let age = now.getFullYear() - dob.getFullYear();
+            const m = now.getMonth() - dob.getMonth();
+            if (m < 0 || (m === 0 && now.getDate() < dob.getDate())) age--;
+            return age >= 0 && age < 120 ? age : null;
+        } catch (e) {
+            return null;
+        }
+    }
+
+    function mapBeltRankToIdClient(beltRankOrId) {
+        const raw = String(beltRankOrId || '').trim();
+        const b = raw.toLowerCase();
+        if (!b) return 'dan-1';
+        if (TKD_BELTS.some(x => x.id === b)) return b;
+        if (b.includes('white')) return 'white';
+        if (b.includes('yellow')) return 'yellow';
+        if (b.includes('green')) return 'green';
+        if (b.includes('blue')) return 'blue';
+        if (b.includes('red')) return 'red';
+        if (b.includes('poom')) return 'poom-1';
+        if (b.includes('4') || b.includes('5') || b.includes('6') || b.includes('7') || b.includes('8') || b.includes('9') || b.includes('master')) return 'dan-4';
+        if (b.includes('3')) return 'dan-3';
+        if (b.includes('2')) return 'dan-2';
+        if (b.includes('dan') || b.includes('black')) return 'dan-1';
+        return 'dan-1';
+    }
+
+    function normalizeWeightToken(str) {
+        const s = String(str || '').trim();
+        if (!s) return { num: null, isOver: false, canonical: '' };
+        const codeM = s.match(/(?:^|[-_\s\[])([uo])\s*(\d+)(?:[-_\s\]]|$|kg)/i);
+        if (codeM) {
+            const isO = codeM[1].toLowerCase() === 'o';
+            return { num: parseInt(codeM[2], 10), isOver: isO, canonical: (isO ? 'Over ' : 'Under ') + codeM[2] + 'kg' };
+        }
+        const uoM = s.match(/\b([uo])\s*[-_]?\s*(\d+(?:\.\d+)?)\s*kg\b/i);
+        if (uoM) {
+            const isO = uoM[1].toLowerCase() === 'o';
+            const n = Math.round(parseFloat(uoM[2]));
+            return { num: n, isOver: isO, canonical: (isO ? 'Over ' : 'Under ') + n + 'kg' };
+        }
+        const nM = s.match(/([+-]?\s*\d+(?:\.\d+)?)\s*kg/i) || s.match(/\b(under|over|above)\s*(\d+)/i);
+        if (nM) {
+            const numStr = (nM[2] || nM[1] || '').replace(/[^0-9.]/g, '');
+            const n = Math.round(parseFloat(numStr));
+            const isO = s.includes('+') || /\b(over|above|o)\b/i.test(s);
+            return { num: isNaN(n) ? null : n, isOver: isO, canonical: isNaN(n) ? s : ((isO ? 'Over ' : 'Under ') + n + 'kg') };
+        }
+        return { num: null, isOver: false, canonical: s };
+    }
+    if (typeof window !== 'undefined') window.normalizeWeightToken = normalizeWeightToken;
+
+    function athleteMatchesCategoryOption(a, opt, fallbackTier, fallbackDiv, fallbackGen) {
+        if (!a || !opt) return false;
+        if (a.categoryCode && opt.code && a.categoryCode.toUpperCase() === opt.code.toUpperCase()) return true;
+        const aTier = (a.tier || '').toLowerCase();
+        const targetTier = (opt.tier || fallbackTier || '').toLowerCase();
+        if (targetTier && aTier && aTier !== targetTier) return false;
+        const aGen = (a.gender || 'Male').toLowerCase();
+        const optGen = (opt.gender || fallbackGen || '').toLowerCase();
+        const isMix = (opt.code || '').includes('-MIX-') || (opt.code || '').includes('-PAIR-');
+        if (!isMix && optGen && aGen !== optGen) return false;
+        const aDiv = (a.division || '').toLowerCase();
+        if (fallbackDiv && aDiv && aDiv !== fallbackDiv.toLowerCase()) return false;
+
+        const aWtRaw = (a.weightClass || a.weightCategory || '').toLowerCase();
+        const optName = (opt.name || '').toLowerCase();
+        const optShort = (opt.shortLabel || opt.weightLimit || '').toLowerCase();
+        if (optName && aWtRaw.includes(optName)) return true;
+        if (optShort && aWtRaw.includes(optShort)) return true;
+        const aTok = normalizeWeightToken(a.weightClass || a.weightCategory || '');
+        const oTok = normalizeWeightToken(opt.shortLabel || opt.weightLimit || opt.name || '');
+        if (aTok.num !== null && oTok.num !== null && aTok.num === oTok.num && aTok.isOver === oTok.isOver) {
+            return true;
+        }
+        return false;
+    }
+    if (typeof window !== 'undefined') window.athleteMatchesCategoryOption = athleteMatchesCategoryOption;
+
+    function normalizeAthleteRecord(raw) {
+        if (!raw || typeof raw !== 'object') return raw;
+        const a = { ...raw };
+
+        // Gender canonicalization ('Male' | 'Female' | 'Other')
+        const rawG = String(a.gender || 'Male').trim().toUpperCase();
+        a.gender = rawG.startsWith('F') ? 'Female' : (rawG.startsWith('O') ? 'Other' : 'Male');
+
+        // Age & DOB
+        const dob = (a.dob || a.dateOfBirth || '').toString().trim();
+        if (dob) { a.dob = dob; a.dateOfBirth = dob; }
+        if (typeof a.age !== 'number' || isNaN(a.age)) {
+            const cAge = computeAgeFromDobClient(dob);
+            if (cAge !== null) a.age = cAge;
+        }
+
+        // Academy / Dojang canonicalization
+        const rawAcademy = (a.dojangName || a.academyName || a.club || '').toString().trim();
+        const isInd = isIndividualAcademyNameClient(rawAcademy);
+        if (isInd) {
+            a.dojangName = 'Individual Competitor';
+            a.dojangId = 'ind-competitor';
+            a.dojangCode = 'IND';
+            a.isIndividual = true;
+        } else {
+            a.dojangName = rawAcademy;
+            a.academyName = a.academyName || rawAcademy;
+            a.club = a.club || rawAcademy;
+            if (!a.dojangId || a.dojangId === 'ind-competitor' || a.dojangId === 'ind-1') {
+                a.dojangId = 'dojang-' + slugifyAcademyKeyClient(rawAcademy);
+            }
+            a.dojangCode = buildAcademyCodeClient(rawAcademy, a.dojangCode || a.academyCode);
+            a.isIndividual = false;
+        }
+
+        // Belt canonicalization
+        a.beltId = mapBeltRankToIdClient(a.beltId || a.beltRank || a.rank || a.beltName || a.belt);
+        const beltObj = TKD_BELTS.find(b => b.id === a.beltId);
+        if (beltObj && !a.beltName) a.beltName = beltObj.name;
+        if (!a.belt && a.beltName) a.belt = a.beltName;
+
+        // Discipline canonicalization
+        const rawCat = (a.category || a.categoryName || a.ageCategory || '').toString().trim();
+        const rawWt = (a.weightClass || a.weightCategory || '').toString().trim();
+        const rawCode = (a.categoryCode || '').toString().trim().toUpperCase();
+        const combinedMeta = `${a.discipline || ''} ${rawCat} ${rawWt}`.toLowerCase();
+
+        if (!a.discipline || a.discipline === 'Kyorugi') {
+            if (rawCode.startsWith('PO-') || combinedMeta.includes('poomsae') || combinedMeta.includes('recognised individual') || combinedMeta.includes('mix pair') || combinedMeta.includes('recognised team')) {
+                a.discipline = 'Poomsae';
+            } else if (rawCode.startsWith('BRK-') || combinedMeta.includes('kyukpa') || combinedMeta.includes('breaking') || combinedMeta.includes('knife hand') || combinedMeta.includes('jireugi')) {
+                a.discipline = 'Kyukpa';
+            } else if (rawCode.startsWith('SK-') || combinedMeta.includes('speed kicking') || combinedMeta.includes('front kick') || combinedMeta.includes('round house') || combinedMeta.includes('turning kick')) {
+                a.discipline = 'Speed Kicking';
+            } else if (rawCode.startsWith('VT-') || combinedMeta.includes('virtual')) {
+                a.discipline = 'Virtual Taekwondo';
+            } else {
+                a.discipline = a.discipline || 'Kyorugi';
+            }
+        }
+
+        // Format (Official vs Group-4)
+        a.competitionFormat = a.competitionFormat || (rawCat.includes('Group-4') ? 'Group-4' : 'Official');
+        a.group4Category = a.group4Category || (rawCat.includes('Group-4') ? (rawCat.match(/[UA]-\d+/) || [null])[0] : null);
+
+        // Tier canonicalization ('freshers' vs 'regular')
+        if (!a.tier) {
+            if (rawCode.includes('-FR-') || combinedMeta.includes('fresher')) {
+                a.tier = 'freshers';
+            } else if (rawCode.includes('-REG-') || combinedMeta.includes('regular')) {
+                a.tier = 'regular';
+            } else if (['white', 'yellow', 'green', 'blue', 'red'].includes(a.beltId)) {
+                a.tier = 'freshers';
+            } else {
+                a.tier = 'regular';
+            }
+        } else {
+            a.tier = String(a.tier).toLowerCase().includes('fresh') ? 'freshers' : 'regular';
+        }
+
+        // Division canonicalization ('children' | 'sub-junior' | 'cadet' | 'junior' | 'senior')
+        if (!a.division || !['children', 'sub-junior', 'cadet', 'junior', 'senior'].includes(String(a.division).toLowerCase())) {
+            const divLow = `${a.division || ''} ${rawCat} ${rawWt}`.toLowerCase();
+            if (rawCode.includes('-CHI-') || rawCode.includes('-CHILD-') || divLow.includes('children') || divLow.includes('under 8')) a.division = 'children';
+            else if (rawCode.includes('-SUB-') || rawCode.includes('-SUBJUN-') || divLow.includes('sub-junior') || divLow.includes('sub junior') || divLow.includes('subjun')) a.division = 'sub-junior';
+            else if (rawCode.includes('-CAD-') || divLow.includes('cadet')) a.division = 'cadet';
+            else if ((rawCode.includes('-JUN-') && !rawCode.includes('SUBJUN')) || (divLow.includes('junior') && !divLow.includes('sub'))) a.division = 'junior';
+            else if (rawCode.includes('-SEN-') || divLow.includes('senior') || divLow.includes('over 17') || divLow.includes('18+') || divLow.includes('master')) a.division = 'senior';
+            else if (typeof a.age === 'number') {
+                if (a.age < 8) a.division = 'children';
+                else if (a.age <= 11) a.division = 'sub-junior';
+                else if (a.age <= 14) a.division = 'cadet';
+                else if (a.age <= 17) a.division = 'junior';
+                else a.division = 'senior';
+            } else {
+                a.division = 'senior';
+            }
+        } else {
+            a.division = String(a.division).toLowerCase();
+        }
+
+        // Weight numeric value
+        const parsedWt = parseFloat(a.measuredWeight ?? a.weight ?? a.weightKg);
+        if (!isNaN(parsedWt) && parsedWt > 0) {
+            if (!a.weight) a.weight = parsedWt;
+        }
+
+        // Match official category catalog & backfill categoryCode + min/maxWeight
+        const catRegistry = (typeof window !== 'undefined') ? window.TKD_KYORUGI_CATEGORIES : null;
+        if (a.discipline === 'Kyorugi' && catRegistry) {
+            const kList = (catRegistry[a.division] && catRegistry[a.division][a.gender === 'Female' ? 'Female' : 'Male']) || [];
+            let matchedCat = null;
+            if (rawCode) {
+                matchedCat = kList.find(w => w.regularCode === rawCode || w.freshersCode === rawCode);
+            }
+            if (!matchedCat && rawWt) {
+                const wtLow = rawWt.toLowerCase();
+                const tok = normalizeWeightToken(rawWt);
+                matchedCat = kList.find(w => {
+                    if (wtLow.includes(w.name.toLowerCase()) || wtLow.includes(w.shortLabel.toLowerCase())) return true;
+                    const wTok = normalizeWeightToken(w.shortLabel || w.weightLimit || '');
+                    return tok.num !== null && wTok.num !== null && tok.num === wTok.num && tok.isOver === wTok.isOver;
+                });
+            }
+            if (!matchedCat && a.weight && !isNaN(a.weight)) {
+                matchedCat = kList.find(w => a.weight >= w.minWeight && a.weight <= w.maxWeight) || kList[kList.length - 1] || null;
+            }
+            if (matchedCat) {
+                if (!a.categoryCode) {
+                    a.categoryCode = a.tier === 'freshers' ? matchedCat.freshersCode : matchedCat.regularCode;
+                }
+                if (!a.weightClass || /^[uo]\s*\d+\s*kg$/i.test(rawWt) || /^\d+(\.\d+)?\s*kg$/i.test(rawWt) || /^[-+]\s*\d+/i.test(rawWt)) {
+                    a.weightClass = matchedCat.name;
+                }
+                if (a.minWeight == null) a.minWeight = matchedCat.minWeight;
+                if (a.maxWeight == null) a.maxWeight = matchedCat.maxWeight;
+            }
+        } else if (!a.categoryCode && typeof window !== 'undefined' && typeof window.deriveAthleteCategoryCode === 'function') {
+            a.categoryCode = window.deriveAthleteCategoryCode(a);
+        }
+
+        return a;
+    }
+    if (typeof window !== 'undefined') window.normalizeAthleteRecord = normalizeAthleteRecord;
+
+    function refreshActiveViewAfterSync() {
+        try {
+            const activeEl = document.activeElement;
+            if (activeEl && /^(INPUT|SELECT|TEXTAREA)$/.test(activeEl.tagName)) {
+                return; // Do not interrupt active typing or dropdown selection
+            }
+            const mainContainer = document.getElementById('main-content');
+            if (!mainContainer) return;
+            const currentUser = (typeof store !== 'undefined') ? store.getCurrentUser() : null;
+            const hash = (window.location.hash || '').replace(/^#/, '');
+
+            if (currentUser && currentUser.role === 'organizer' && (hash === 'organizer' || document.getElementById('org-subnav-bar'))) {
+                const tab = window._currentOrgSubTab || 'overview';
+                if (typeof renderOrganizerDashboard === 'function') renderOrganizerDashboard(mainContainer, tab, currentUser);
+                return;
+            }
+            if (currentUser && currentUser.role === 'admin' && (hash === 'admin' || document.getElementById('admin-subnav-bar'))) {
+                const tab = window._currentAdminSubTab || 'overview';
+                if (typeof renderAdminDashboard === 'function') renderAdminDashboard(mainContainer, tab, currentUser);
+                return;
+            }
+            if (document.getElementById('weighin-desk-root') && typeof refreshWeighInDesk === 'function') {
+                refreshWeighInDesk();
+                return;
+            }
+            if (hash === 'categories' && typeof renderCategoriesView === 'function') {
+                renderCategoriesView(mainContainer);
+                return;
+            }
+            if (hash === 'results' && typeof renderResultsViewer === 'function') {
+                renderResultsViewer(mainContainer);
+            }
+        } catch (e) {}
+    }
+
     // --- Storage Store ---
     class Store {
         constructor() {
@@ -643,9 +931,10 @@
         getDojangsForTournament(tournId) {
             if (!tournId || tournId === 'all') return this.getDojangs();
             const athletes = this.getAthletesForTournament(tournId);
-            const dojangIds = new Set(athletes.map(a => a.dojangId).filter(Boolean));
+            const dojangIds = new Set(athletes.map(a => a.dojangId).filter(id => id && id !== 'ind-competitor'));
+            const dojangNames = new Set(athletes.filter(a => !a.isIndividual && a.dojangName).map(a => a.dojangName.trim().toLowerCase()));
             const allDojangs = this.getDojangs();
-            return allDojangs.filter(d => dojangIds.has(d.id) || (Array.isArray(d.registeredTournaments) && d.registeredTournaments.includes(tournId)));
+            return allDojangs.filter(d => dojangIds.has(d.id) || (d.name && dojangNames.has(d.name.trim().toLowerCase())) || (Array.isArray(d.registeredTournaments) && d.registeredTournaments.includes(tournId)));
         }
 
         addTournament(tData) {
@@ -682,7 +971,47 @@
             this.notify();
         }
 
-        getDojangs() { return JSON.parse(localStorage.getItem('tkd_dojangs')) || []; }
+        getDojangs() {
+            const stored = JSON.parse(localStorage.getItem('tkd_dojangs')) || [];
+            const map = new Map();
+            stored.forEach(d => {
+                if (d && d.id) map.set(d.id, d);
+            });
+            const athletes = this.getAthletes();
+            athletes.forEach(a => {
+                if (!a || a.isIndividual || !a.dojangId || a.dojangId === 'ind-competitor') return;
+                const dName = (a.dojangName || a.academyName || a.club || '').trim();
+                if (!dName || isIndividualAcademyNameClient(dName)) return;
+                if (!map.has(a.dojangId)) {
+                    const code = buildAcademyCodeClient(dName, a.dojangCode || a.academyCode);
+                    let hashNum = 0;
+                    for (let i = 0; i < dName.length; i++) hashNum = (hashNum * 31 + dName.charCodeAt(i)) % 9000;
+                    const uidStr = String(1000 + hashNum);
+                    map.set(a.dojangId, {
+                        id: a.dojangId,
+                        name: dName,
+                        shortCode: code,
+                        code: code,
+                        uid: uidStr,
+                        licenseNo: `KKW-ACAD-${uidStr}`,
+                        masterName: a.coachName || 'Academy Head Coach',
+                        city: a.city || a.state || 'India',
+                        phone: a.phone || '—',
+                        email: a.email || `coach@${code.toLowerCase()}.in`,
+                        registeredTournaments: Array.isArray(a.registeredTournaments) && a.registeredTournaments.length > 0
+                            ? [...a.registeredTournaments]
+                            : [a.tournId || 'tourn-kukkiwon-2026'],
+                        _derivedFromAthletes: true
+                    });
+                } else {
+                    const existingD = map.get(a.dojangId);
+                    if (Array.isArray(a.registeredTournaments)) {
+                        existingD.registeredTournaments = Array.from(new Set([...(existingD.registeredTournaments || []), ...a.registeredTournaments]));
+                    }
+                }
+            });
+            return Array.from(map.values());
+        }
         getDojang(id) { return this.getDojangs().find(d => d.id === id) || null; }
 
         addDojang(dData) {
@@ -743,12 +1072,7 @@
             if (hasDups) {
                 try { localStorage.setItem('tkd_athletes', JSON.stringify(unique)); } catch (e) {}
             }
-            return unique.map(a => ({
-                discipline: a.discipline || 'Kyorugi',
-                competitionFormat: a.competitionFormat || (a.category?.includes('Group-4') ? 'Group-4' : 'Official'),
-                group4Category: a.group4Category || (a.category?.includes('Group-4') ? (a.category.match(/[UA]-\d+/) || [null])[0] : null),
-                ...a
-            }));
+            return unique.map(a => normalizeAthleteRecord(a));
         }
         getAthlete(id) { return this.getAthletes().find(a => a.id === id || a.athleteId === id) || null; }
 
@@ -865,16 +1189,26 @@
             const idx = list.findIndex(a => a.id === athId || a.athleteId === athId);
             if (idx !== -1) {
                 const wt = (measuredWt !== null && !isNaN(measuredWt) && measuredWt > 0) ? parseFloat(measuredWt) : (list[idx].measuredWeight || list[idx].weight);
-                list[idx] = {
-                    ...list[idx],
+                const patch = {
                     status: status,
                     weighInStatus: status,
                     measuredWeight: wt,
                     weight: wt,
                     weighInBy: status === 'Passed' ? (list[idx].weighInBy || 'Official Scale Marshall') : null
                 };
+                list[idx] = {
+                    ...list[idx],
+                    ...patch
+                };
                 localStorage.setItem('tkd_athletes', JSON.stringify(list));
                 this.notify();
+                try {
+                    fetch(`/api/athletes/${list[idx].id}`, {
+                        method: 'PATCH',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(patch)
+                    }).catch(() => {});
+                } catch (e) {}
                 // Real-time synchronization with Draws engine: only scale-passed athletes qualify
                 if (typeof window.syncTournamentAthletesToDraws === 'function') {
                     try {
@@ -1092,13 +1426,16 @@
                         return this.getAthletes();
                     }
                     if (data && Array.isArray(data.athletes) && data.athletes.length > 0) {
-                        const localList = this.getAthletes();
-                        const merged = [...localList];
+                        const localList = JSON.parse(localStorage.getItem('tkd_athletes') || '[]');
+                        const merged = Array.isArray(localList) ? [...localList] : [];
+                        let changed = false;
 
-                        data.athletes.forEach(srvAth => {
-                            if (!srvAth) return;
+                        data.athletes.forEach(rawSrvAth => {
+                            if (!rawSrvAth) return;
+                            const srvAth = normalizeAthleteRecord(rawSrvAth);
                             const srvId = (srvAth.id || '').toString().trim();
                             const srvAthId = (srvAth.athleteId || '').toString().trim();
+                            const srvRegId = (srvAth.registrationId || srvAth.kyorixRegistrationId || '').toString().trim();
                             const srvName = (srvAth.name || '').trim().toLowerCase();
                             const srvPhone = (srvAth.phone || '').replace(/\D/g, '').slice(-10);
 
@@ -1106,8 +1443,10 @@
                                 if (!a) return false;
                                 const aId = (a.id || '').toString().trim();
                                 const aAthId = (a.athleteId || '').toString().trim();
+                                const aRegId = (a.registrationId || a.kyorixRegistrationId || '').toString().trim();
                                 if (srvId && (aId === srvId || aAthId === srvId)) return true;
                                 if (srvAthId && (aId === srvAthId || aAthId === srvAthId)) return true;
+                                if (srvRegId && aRegId && srvRegId === aRegId) return true;
                                 const aName = (a.name || '').trim().toLowerCase();
                                 const aPhone = (a.phone || '').replace(/\D/g, '').slice(-10);
                                 if (srvName && aName === srvName && srvPhone && aPhone && srvPhone === aPhone) return true;
@@ -1115,15 +1454,23 @@
                             });
 
                             if (existingIdx !== -1) {
-                                merged[existingIdx] = { ...merged[existingIdx], ...srvAth };
+                                const mergedItem = normalizeAthleteRecord({ ...merged[existingIdx], ...srvAth });
+                                if (JSON.stringify(merged[existingIdx]) !== JSON.stringify(mergedItem)) {
+                                    merged[existingIdx] = mergedItem;
+                                    changed = true;
+                                }
                             } else {
-                                merged.push(srvAth);
+                                merged.unshift(srvAth);
+                                changed = true;
                             }
                         });
 
-                        localStorage.setItem('tkd_athletes', JSON.stringify(merged));
-                        this.notify();
-                        return merged;
+                        if (changed) {
+                            localStorage.setItem('tkd_athletes', JSON.stringify(merged));
+                            this.notify();
+                            refreshActiveViewAfterSync();
+                        }
+                        return this.getAthletes();
                     }
                 }
             } catch (e) {}
@@ -1731,8 +2078,9 @@
     const store = new Store();
     window.store = store;
 
-    function getBeltBadge(beltId) {
-        const belt = TKD_BELTS.find(b => b.id === beltId) || { name: beltId || 'Color Belt', color: '#0f172a' };
+    function getBeltBadge(beltId, athleteObj = null) {
+        const resolvedId = mapBeltRankToIdClient(beltId || (athleteObj && (athleteObj.beltId || athleteObj.beltRank || athleteObj.rank || athleteObj.beltName || athleteObj.belt)));
+        const belt = TKD_BELTS.find(b => b.id === resolvedId) || { name: beltId || (athleteObj && (athleteObj.beltName || athleteObj.rank)) || 'Black Belt', color: '#0f172a' };
         let dotStyle = `background-color: ${belt.color === '#ffffff' ? '#e2e8f0' : belt.color};`;
         if (belt.halfColor) {
             dotStyle = `background: linear-gradient(90deg, #0f172a 50%, #dc2626 50%);`;
@@ -2075,8 +2423,9 @@
                 if (!Array.isArray(curAthletes)) curAthletes = [];
                 const mergedAthletes = [...curAthletes];
                 let changed = false;
-                json.athletes.forEach(srvAth => {
-                    if (!srvAth) return;
+                json.athletes.forEach(rawSrvAth => {
+                    if (!rawSrvAth) return;
+                    const srvAth = normalizeAthleteRecord(rawSrvAth);
                     const srvId = (srvAth.id || '').toString().trim();
                     const srvAthId = (srvAth.athleteId || '').toString().trim();
                     const srvRegId = (srvAth.registrationId || srvAth.kyorixRegistrationId || '').toString().trim();
@@ -2091,7 +2440,7 @@
                         return false;
                     });
                     if (idx !== -1) {
-                        const next = { ...mergedAthletes[idx], ...srvAth };
+                        const next = normalizeAthleteRecord({ ...mergedAthletes[idx], ...srvAth });
                         if (JSON.stringify(mergedAthletes[idx]) !== JSON.stringify(next)) {
                             mergedAthletes[idx] = next;
                             changed = true;
@@ -2177,14 +2526,8 @@
                 if (drawsIframe && drawsIframe.contentWindow) {
                     try { drawsIframe.contentWindow.postMessage({ type: 'TKD_RELOAD_BRACKETS', competitors: json.competitors, brackets: json.brackets, courts: json.divisionCourts, clearAll: !!(json.clearTimestamp && json.clearTimestamp >= (window._localLastClearTimestamp || 0)) }, '*'); } catch(e) {}
                 }
-                // Reactive update for Organizer/Admin views if currently active
-                const mainContainer = document.getElementById('main-content');
-                const currentUser = (typeof store !== 'undefined') ? store.getCurrentUser() : null;
-                if (mainContainer && currentUser && currentUser.role === 'organizer' && (window._currentOrgSubTab === 'athletes' || window._currentOrgSubTab === 'overview') && typeof renderOrganizerDashboard === 'function') {
-                    renderOrganizerDashboard(mainContainer, window._currentOrgSubTab, currentUser);
-                } else if (mainContainer && currentUser && currentUser.role === 'admin' && (window._currentAdminSubTab === 'athletes' || window._currentAdminSubTab === 'overview') && typeof renderAdminDashboard === 'function') {
-                    renderAdminDashboard(mainContainer, window._currentAdminSubTab, currentUser);
-                }
+                // Reactive update for ALL active sections across Admin/Organizer/WeighIn/Categories/Results
+                refreshActiveViewAfterSync();
                 // Reactive update for Jury section ONLY if currently active on screen
                 const isJuryVisible = window.location.hash === '#jury' || document.getElementById('tkd-jury-main-container');
                 if (isJuryVisible) {
@@ -2493,18 +2836,18 @@ if (typeof window !== 'undefined') {
                 const a = item.athlete;
                 const cl = item.clean;
                 const isG4 = a.competitionFormat === 'Group-4' || (a.category && a.category.includes('Group-4')) || a.group4Category;
+                const rawDivCat = (a.division || a.category || '').toLowerCase();
                 let ageCategory = 'Junior';
                 if (isG4) {
                     ageCategory = a.group4Category || 'U-10';
-                } else if (a.category) {
-                    const rawCat = a.category.toLowerCase();
-                    if (rawCat.includes('dasara')) ageCategory = 'Dasara';
-                    else if (rawCat.includes('children') || rawCat.includes('u-8') || rawCat.includes('u-10')) ageCategory = 'Children';
-                    else if (rawCat.includes('sub-junior') || rawCat.includes('under 12') || rawCat.includes('u-12')) ageCategory = 'Sub-Junior';
-                    else if (rawCat.includes('cadet') || rawCat.includes('12-14') || rawCat.includes('12–14')) ageCategory = 'Cadet';
-                    else if (rawCat.includes('junior') || rawCat.includes('15-17') || rawCat.includes('15–17')) ageCategory = 'Junior';
-                    else if (rawCat.includes('senior') || rawCat.includes('18+') || rawCat.includes('over 17') || rawCat.includes('adult')) ageCategory = 'Senior';
-                    else ageCategory = 'Junior';
+                } else if (rawDivCat) {
+                    if (rawDivCat.includes('dasara')) ageCategory = 'Dasara';
+                    else if (rawDivCat.includes('children') || rawDivCat.includes('u-8') || rawDivCat.includes('u-10')) ageCategory = 'Children';
+                    else if (rawDivCat.includes('sub-junior') || rawDivCat.includes('sub junior') || rawDivCat.includes('under 12') || rawDivCat.includes('u-12')) ageCategory = 'Sub-Junior';
+                    else if (rawDivCat.includes('cadet') || rawDivCat.includes('12-14') || rawDivCat.includes('12–14')) ageCategory = 'Cadet';
+                    else if (rawDivCat.includes('junior') || rawDivCat.includes('15-17') || rawDivCat.includes('15–17')) ageCategory = 'Junior';
+                    else if (rawDivCat.includes('senior') || rawDivCat.includes('18+') || rawDivCat.includes('over 17') || rawDivCat.includes('adult')) ageCategory = 'Senior';
+                    else ageCategory = 'Senior';
                 }
 
                 const isFem = (a.gender === 'Female' || a.gender === 'F' || (a.gender && a.gender.toLowerCase().includes('female')));
@@ -2516,7 +2859,9 @@ if (typeof window !== 'undefined') {
                 else if (ageCategory === 'Senior') defaultWt = isFem ? 'Under 49kg' : 'Under 68kg';
 
                 let weightClass = '';
-                if (a.weightClass) {
+                if (a.discipline && a.discipline !== 'Kyorugi') {
+                    weightClass = a.weightClass || a.category || a.discipline;
+                } else if (a.weightClass) {
                     weightClass = formatWeightClassForDraws(a.weightClass, defaultWt);
                 } else if (a.measuredWeight || a.weight) {
                     weightClass = formatWeightClassForDraws(a.measuredWeight || a.weight, defaultWt);
@@ -2530,11 +2875,15 @@ if (typeof window !== 'undefined') {
                     name: cl.name || `Competitor ${idx + 1}`,
                     club: cl.club || a.dojangName || a.club || 'Independent',
                     country: a.country || 'IND',
+                    photo: a.photo || a.photoUrl || '',
                     seed: a.seed || null,
                     gender: isFem ? 'Female' : 'Male',
+                    discipline: a.discipline || 'Kyorugi',
+                    tier: a.tier || 'regular',
+                    categoryCode: a.categoryCode || '',
                     ageCategory: ageCategory,
                     weightClass: isG4 ? '' : weightClass,
-                    rank: a.belt || a.rank || '1st Dan',
+                    rank: a.beltName || a.belt || a.rank || '1st Dan',
                     status: 'Passed',
                     weighInStatus: 'Passed',
                     __weighInPassed: true
@@ -4644,60 +4993,73 @@ const ALL_CATEGORIES_REGISTRY = {};
         const tier = (athlete.tier || 'REGULAR').toUpperCase();
         const gen = (athlete.gender || 'Male').toLowerCase().startsWith('f') ? 'Female' : 'Male';
         const rawCat = (athlete.category || '').toLowerCase();
-        const rawWt = (athlete.weightClass || athlete.weight || '').toString();
+        const rawWt = (athlete.weightClass || athlete.weightCategory || athlete.weight || '').toString();
+        const rawWtLow = rawWt.toLowerCase();
 
         if (disc.includes('poomsae')) {
-            const isPair = rawCat.includes('pair') || rawWt.includes('pair');
-            const isTeam = rawCat.includes('team') || rawWt.includes('team');
-            const sub = isPair ? POOMSAE_CATEGORIES.pair : isTeam ? POOMSAE_CATEGORIES.team : POOMSAE_CATEGORIES.individual;
-            const list = tier === 'FRESHERS' ? sub.Freshers : sub.Regular;
-            const found = list.find(c => rawCat.includes(c.code.toLowerCase()) || rawWt.includes(c.code.toLowerCase()) || rawCat.includes(c.name.toLowerCase()) || rawWt.includes(c.name.toLowerCase()));
-            return found ? found.code : (list[0] ? list[0].code : 'PO-IND-REG-SEN1');
+            const pObj = (typeof window !== 'undefined' && window.TKD_POOMSAE_CATEGORIES) ? window.TKD_POOMSAE_CATEGORIES : null;
+            if (pObj) {
+                const isPair = rawCat.includes('pair') || rawWtLow.includes('pair');
+                const isTeam = rawCat.includes('team') || rawWtLow.includes('team');
+                const tierKey = tier === 'FRESHERS' ? 'freshers' : 'regular';
+                const list = (pObj[tierKey] && (isPair ? pObj[tierKey].mix_pair : isTeam ? pObj[tierKey].team : pObj[tierKey].individual)) || [];
+                const found = list.find(c =>
+                    rawCat.includes(c.code.toLowerCase()) ||
+                    rawWtLow.includes(c.code.toLowerCase()) ||
+                    rawCat.includes(c.name.toLowerCase()) ||
+                    rawWtLow.includes(c.name.toLowerCase())
+                );
+                if (found) return found.code;
+                return list[0] ? list[0].code : (tier === 'FRESHERS' ? 'PO-IND-FR-CHILD' : 'PO-IND-REG-SEN1');
+            }
         }
 
         if (disc.includes('kyukpa') || disc.includes('breaking')) {
             const list = tier === 'FRESHERS' ? BREAKING_CATEGORIES.Freshers : BREAKING_CATEGORIES.Regular;
-            const found = list.find(b => rawWt.includes(b.technique) || rawCat.includes(b.technique) || rawWt.includes(b.code));
+            const found = list.find(b => rawWtLow.includes(b.technique.toLowerCase()) || rawCat.includes(b.technique.toLowerCase()) || rawWtLow.includes(b.code.toLowerCase()));
             return found ? found.code : (list[0] ? list[0].code : 'BRK-REG-KNIFE-HAND');
         }
 
         if (disc.includes('speed')) {
-            const isTeam = rawCat.includes('team') || rawWt.includes('team');
+            const isTeam = rawCat.includes('team') || rawWtLow.includes('team');
             const list = isTeam ? SPEED_KICKING_CATEGORIES.Team : SPEED_KICKING_CATEGORIES.Individual;
-            const found = list.find(sk => rawWt.includes(sk.code) || rawCat.includes(sk.code) || rawWt.includes(sk.name));
+            const found = list.find(sk => rawWtLow.includes(sk.code.toLowerCase()) || rawCat.includes(sk.code.toLowerCase()) || rawWtLow.includes(sk.name.toLowerCase()));
             return found ? found.code : (list[0] ? list[0].code : 'SK-IND-REG-ROUNDHOUSE');
         }
 
         if (disc.includes('virtual')) {
-            const isMix = rawCat.includes('mix') || rawWt.includes('mix');
+            const isMix = rawCat.includes('mix') || rawWtLow.includes('mix');
             const sub = isMix ? VIRTUAL_TKD_DATA.MixGender : VIRTUAL_TKD_DATA.Individual;
             const list = tier === 'FRESHERS' ? sub.Freshers : sub.Regular;
-            const found = list.find(vt => rawCat.includes(vt.division.toLowerCase()) || rawWt.includes(vt.division.toLowerCase()));
+            const found = list.find(vt => rawCat.includes(vt.division.toLowerCase()) || rawWtLow.includes(vt.division.toLowerCase()));
             return found ? found.code : (list[0] ? list[0].code : 'VT-IND-REG-JUNIOR');
         }
 
         // Kyorugi Default
-        let divKey = 'junior';
-        if (rawCat.includes('children') || rawCat.includes('under 8') || rawCat.includes('under 10')) divKey = 'children';
-        else if (rawCat.includes('sub-junior') || rawCat.includes('under 12')) divKey = 'sub-junior';
-        else if (rawCat.includes('cadet') || rawCat.includes('12-14') || rawCat.includes('12–14')) divKey = 'cadet';
-        else if (rawCat.includes('junior') || rawCat.includes('15-17') || rawCat.includes('15–17')) divKey = 'junior';
-        else if (rawCat.includes('senior') || rawCat.includes('over 17') || rawCat.includes('17+')) divKey = 'senior';
+        let divKey = (athlete.division && ['children', 'sub-junior', 'cadet', 'junior', 'senior'].includes(athlete.division.toLowerCase())) ? athlete.division.toLowerCase() : '';
+        if (!divKey) {
+            if (rawCat.includes('children') || rawCat.includes('under 8') || rawCat.includes('under 10')) divKey = 'children';
+            else if (rawCat.includes('sub-junior') || rawCat.includes('sub junior') || rawCat.includes('under 12')) divKey = 'sub-junior';
+            else if (rawCat.includes('cadet') || rawCat.includes('12-14') || rawCat.includes('12–14')) divKey = 'cadet';
+            else if (rawCat.includes('junior') || rawCat.includes('15-17') || rawCat.includes('15–17')) divKey = 'junior';
+            else if (rawCat.includes('senior') || rawCat.includes('over 17') || rawCat.includes('17+')) divKey = 'senior';
+            else divKey = 'senior';
+        }
 
         const divObj = KYORUGI_CATEGORIES[divKey];
         if (divObj && divObj[gen]) {
-            const found = divObj[gen].find(w => 
-                rawWt.includes(w.regularCode) || 
-                rawWt.includes(w.freshersCode) ||
-                rawWt.toLowerCase().includes(w.shortLabel.toLowerCase()) ||
-                rawWt.toLowerCase().includes(w.shortName.toLowerCase()) ||
-                (rawWt.match(/\d+/) && rawWt.match(/\d+/)[0] === (w.shortLabel.match(/\d+/) || [''])[0])
-            );
+            const tok = normalizeWeightToken(rawWt);
+            const found = divObj[gen].find(w => {
+                if (rawWt.includes(w.regularCode) || rawWt.includes(w.freshersCode)) return true;
+                if (rawWtLow.includes(w.shortLabel.toLowerCase()) || rawWtLow.includes(w.shortName.toLowerCase())) return true;
+                const wTok = normalizeWeightToken(w.shortLabel || w.weightLimit || '');
+                return tok.num !== null && wTok.num !== null && tok.num === wTok.num && tok.isOver === wTok.isOver;
+            });
             if (found) {
                 return tier === 'FRESHERS' ? found.freshersCode : found.regularCode;
             }
         }
-        return tier === 'FRESHERS' ? 'KY-FR-JUN-M-U55' : 'KY-REG-JUN-M-U55';
+        return '';
     }
     window.deriveAthleteCategoryCode = deriveAthleteCategoryCode;
 
@@ -10764,7 +11126,7 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
 
                     const matchesQuery = !query || name.includes(query) || id.includes(query);
                     const matchesDojang = selDojang === 'all' || dId === selDojang || (selDojang === 'ind-competitor' && (dId === 'ind-competitor' || dId === 'ind-1' || !dId));
-                    const matchesDisc = selDisc === 'all' || disc === selDisc || disc === 'Both';
+                    const matchesDisc = selDisc === 'all' || disc.toLowerCase() === selDisc.toLowerCase() || disc.toLowerCase().includes(selDisc.toLowerCase()) || disc === 'Both';
                     const matchesFormat = selFormat === 'all' || fmt === selFormat;
                     const matchesWeigh = selWeigh === 'all' || 
                         (selWeigh === 'passed' && (weighStatus === 'Passed' || weighStatus.includes('Passed'))) ||
@@ -10886,34 +11248,32 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                             return;
                         }
                         const activeTourn = store.getActiveTournament ? (store.getActiveTournament() || {}) : {};
-                        const tournId = activeTourn.id || 'tourn-state-2026';
+                        const tournId = activeTourn.id || 'tourn-kukkiwon-2026';
                         const cleanAthletes = rawList.map((a, idx) => {
-                            const isFem = (a.gender === 'Female' || a.gender === 'F');
-                            return {
+                            const academy = (a.dojangName || a.academyName || a.club || 'Individual Competitor').toString().trim();
+                            return normalizeAthleteRecord({
+                                ...a,
                                 id: a.id || ('ath-' + Date.now().toString(36) + '-' + idx),
                                 athleteId: a.athleteId || ('ATH-' + Math.floor(100000 + Math.random() * 900000)),
-                                name: a.name || `Competitor ${idx + 1}`,
-                                gender: isFem ? 'Female' : 'Male',
-                                category: a.category || a.ageCategory || 'Senior',
-                                ageCategory: a.ageCategory || a.category || 'Senior',
-                                weightClass: a.weightClass || (isFem ? 'Under 49kg' : 'Under 68kg'),
-                                weight: parseFloat(a.weight) || (isFem ? 48.5 : 67.2),
-                                measuredWeight: a.measuredWeight || null,
-                                dojangName: a.dojangName || a.club || 'Individual Competitor',
-                                dojangId: a.dojangId || 'ind-competitor',
-                                dojangCode: a.dojangCode || 'IND',
-                                belt: a.belt || a.rank || '1st Dan',
-                                beltId: a.beltId || 'dan-1',
+                                name: a.name || `${a.firstName || ''} ${a.lastName || ''}`.trim() || `Competitor ${idx + 1}`,
+                                gender: a.gender || 'Male',
+                                dob: a.dob || a.dateOfBirth || '',
+                                dateOfBirth: a.dateOfBirth || a.dob || '',
+                                dojangName: academy,
+                                academyName: a.academyName || academy,
+                                club: a.club || academy,
+                                beltRank: a.beltRank || a.rank || a.beltName || a.belt || '',
                                 country: a.country || 'IND',
-                                status: a.status || 'Pending',
-                                weighInStatus: a.weighInStatus || a.status || 'Pending',
-                                paymentStatus: a.paymentStatus || 'Pending',
-                                feeStatus: a.feeStatus || 'Pending',
-                                docStatus: a.docStatus || 'Pending',
+                                status: a.status || 'Confirmed',
+                                weighInStatus: a.weighInStatus || (a.status === 'Passed' ? 'Passed' : 'Pending'),
                                 tournId: tournId,
-                                registeredTournaments: [tournId]
-                            };
+                                registeredTournaments: Array.from(new Set([...(Array.isArray(a.registeredTournaments) ? a.registeredTournaments : []), tournId, 'tourn-kukkiwon-2026']))
+                            });
                         });
+
+                        // Reset any prior local clear timestamp since user intentionally imported a roster
+                        window._localLastClearTimestamp = 0;
+                        localStorage.removeItem('tkd_last_clear_ts');
 
                         // Save locally
                         localStorage.setItem('tkd_athletes', JSON.stringify(cleanAthletes));
@@ -10930,6 +11290,9 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                         // Also map to draws and push live-sync
                         if (typeof syncTournamentAthletesToDraws === 'function') {
                             syncTournamentAthletesToDraws(false);
+                        }
+                        if (typeof pushLiveMatchDataToServer === 'function') {
+                            pushLiveMatchDataToServer({ athletes: cleanAthletes });
                         }
 
                         if (typeof showToast === 'function') showToast(`Successfully imported ${cleanAthletes.length} athletes!`, 'success');
@@ -10991,6 +11354,9 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                             <option value="all">All Disciplines</option>
                             <option value="Kyorugi">Kyorugi</option>
                             <option value="Poomsae">Poomsae</option>
+                            <option value="Kyukpa">E-Breaking / Kyukpa</option>
+                            <option value="Speed Kicking">Speed Kicking</option>
+                            <option value="Virtual Taekwondo">Virtual TKD</option>
                             <option value="Both">Both</option>
                         </select>
                     </div>
@@ -11078,7 +11444,7 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                                         <td>
                                             <div class="flex items-center gap-2.5">
                                                 <div class="w-8 h-8 rounded-lg bg-slate-100 border border-slate-200 overflow-hidden shrink-0 flex items-center justify-center font-bold text-xs">
-                                                    ${a.photo ? `<img src="${a.photo}" class="w-full h-full object-cover">` : `<span class="text-slate-700 font-mono">${athDisplayName.slice(0, 2).toUpperCase()}</span>`}
+                                                    ${a.photo ? `<img src="${a.photo}" class="w-full h-full object-cover" onerror="this.style.display='none';this.nextElementSibling.style.display='inline-flex';"><span style="display:none" class="text-slate-700 font-mono">${athDisplayName.slice(0, 2).toUpperCase()}</span>` : `<span class="text-slate-700 font-mono">${athDisplayName.slice(0, 2).toUpperCase()}</span>`}
                                                 </div>
                                                 <div>
                                                     <strong class="text-slate-900 text-xs font-bold block">${athDisplayName}</strong>
@@ -11097,16 +11463,17 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                                                 <div class="text-[10px] text-slate-500 font-mono mt-0.5">${a.state || a.city || 'Direct Entry'}</div>
                                             `}
                                         </td>
-                                        <td>${getBeltBadge(a.beltId)}</td>
+                                        <td>${getBeltBadge(a.beltId, a)}</td>
                                         <td>
                                             <div class="text-xs text-slate-900 font-medium flex items-center gap-1.5 flex-wrap">
-                                                <span>${a.category || a.division || 'Junior (15–17 yrs)'}</span>
-                                                <span class="tkd-badge ${a.discipline === 'Poomsae' ? 'bg-purple-100 text-purple-700' : (a.discipline === 'Both' ? 'bg-indigo-100 text-indigo-700' : 'bg-blue-100 text-blue-700')} text-[9px] font-bold py-0 px-1">
-                                                    ${a.discipline === 'Poomsae' ? 'Poomsae' : (a.discipline === 'Both' ? 'Both' : 'Kyorugi')}
+                                                <span>${a.category || a.division || 'Senior'}</span>
+                                                <span class="tkd-badge ${a.discipline === 'Poomsae' ? 'bg-purple-100 text-purple-700' : (a.discipline === 'Kyukpa' ? 'bg-amber-100 text-amber-700' : (a.discipline === 'Speed Kicking' ? 'bg-cyan-100 text-cyan-800' : (a.discipline === 'Virtual Taekwondo' ? 'bg-indigo-100 text-indigo-700' : (a.discipline === 'Both' ? 'bg-indigo-100 text-indigo-700' : 'bg-blue-100 text-blue-700'))))} text-[9px] font-bold py-0 px-1">
+                                                    ${a.discipline || 'Kyorugi'}
                                                 </span>
+                                                ${a.tier ? `<span class="tkd-badge ${a.tier === 'freshers' ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-700'} text-[9px] font-bold py-0 px-1 capitalize">${a.tier}</span>` : ''}
                                                 ${a.competitionFormat === 'Group-4' ? '<span class="tkd-badge bg-amber-100 text-amber-800 text-[9px] font-bold py-0 px-1">Group-4</span>' : ''}
                                             </div>
-                                            <div class="text-[10px] text-slate-600 font-mono font-bold">${a.weightClass || 'Featherweight'}</div>
+                                            <div class="text-[10px] text-slate-600 font-mono font-bold">${a.weightClass || a.weightCategory || 'Official Category'}${a.categoryCode ? ` • <span class="text-blue-700">${a.categoryCode}</span>` : ''}</div>
                                         </td>
                                         <td>
                                             ${getWeighInStatusBadge(weighStatus, measuredWeight)}
@@ -12650,14 +13017,7 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
             // 1. REGULAR COPY of each weight class
             regularCategories = rawKList.map(item => {
                 const regCode = item.regularCode;
-                const athCount = athletes.filter(a => {
-                    if (a.categoryCode && a.categoryCode === regCode) return true;
-                    const aTier = (a.tier || '').toLowerCase();
-                    const aCode = (a.categoryCode || '').toUpperCase();
-                    if (aTier === 'freshers' || aCode.includes('-FR-')) return false;
-                    const wLow = (a.weightClass || '').toLowerCase();
-                    return wLow.includes(item.name.toLowerCase()) || wLow.includes(item.shortLabel.toLowerCase());
-                }).length;
+                const athCount = athletes.filter(a => athleteMatchesCategoryOption(a, { ...item, code: regCode, tier: 'Regular', gender: currentGen }, 'regular', currentDiv, currentGen)).length;
 
                 return {
                     id: item.id + '-reg',
@@ -12678,14 +13038,7 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
             // 2. FRESHERS COPY of each weight class
             freshersCategories = rawKList.map(item => {
                 const frCode = item.freshersCode;
-                const athCount = athletes.filter(a => {
-                    if (a.categoryCode && a.categoryCode === frCode) return true;
-                    const aTier = (a.tier || '').toLowerCase();
-                    const aCode = (a.categoryCode || '').toUpperCase();
-                    if (aTier !== 'freshers' && !aCode.includes('-FR-')) return false;
-                    const wLow = (a.weightClass || '').toLowerCase();
-                    return wLow.includes(item.name.toLowerCase()) || wLow.includes(item.shortLabel.toLowerCase());
-                }).length;
+                const athCount = athletes.filter(a => athleteMatchesCategoryOption(a, { ...item, code: frCode, tier: 'Freshers', gender: currentGen }, 'freshers', currentDiv, currentGen)).length;
 
                 return {
                     id: item.id + '-fr',
@@ -12893,41 +13246,34 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
         if (selectedCode) {
             const allCats = [...regularCategories, ...freshersCategories];
             selectedCategoryMeta = allCats.find(c => c.code === selectedCode);
-            filteredAthletes = athletes.filter(a => {
-                if (a.categoryCode && a.categoryCode === selectedCode) return true;
-                if (!a.categoryCode && selectedCategoryMeta) {
-                    const aTier = (a.tier || '').toLowerCase();
-                    const targetTier = selectedCategoryMeta.tier.toLowerCase();
-                    if (aTier !== targetTier) return false;
-                    const aWt = (a.weightClass || '').toLowerCase();
-                    return aWt.includes(selectedCategoryMeta.name.toLowerCase()) || aWt.includes(selectedCategoryMeta.shortLabel.toLowerCase());
-                }
-                return false;
-            });
+            filteredAthletes = athletes.filter(a => athleteMatchesCategoryOption(a, selectedCategoryMeta || { code: selectedCode, name: selectedWeightClass }, currentTier, currentDiv, currentGen));
         } else if (selectedWeightClass !== 'all') {
             const allCats = [...regularCategories, ...freshersCategories];
             selectedCategoryMeta = allCats.find(c => c.name === selectedWeightClass || c.code === selectedWeightClass);
-            filteredAthletes = athletes.filter(a => {
-                if (selectedCategoryMeta && a.categoryCode && a.categoryCode === selectedCategoryMeta.code) return true;
-                const aWt = (a.weightClass || '').toLowerCase();
-                return aWt.includes(selectedWeightClass.toLowerCase());
-            });
+            filteredAthletes = athletes.filter(a => athleteMatchesCategoryOption(a, selectedCategoryMeta || { name: selectedWeightClass, shortLabel: selectedWeightClass }, currentTier, currentDiv, currentGen));
         } else {
             // Filter by selected division, discipline, gender, tier
             filteredAthletes = athletes.filter(a => {
                 if (currentDisc !== 'all') {
                     const aDisc = (a.discipline || 'Kyorugi').toLowerCase();
-                    if (!aDisc.includes(currentDisc.toLowerCase()) && aDisc !== 'both') return false;
+                    const tDisc = currentDisc.toLowerCase();
+                    if (tDisc === 'kyukpa' || tDisc === 'breaking') {
+                        if (!aDisc.includes('kyukpa') && !aDisc.includes('breaking')) return false;
+                    } else if (tDisc.includes('virtual')) {
+                        if (!aDisc.includes('virtual')) return false;
+                    } else if (!aDisc.includes(tDisc) && aDisc !== 'both') {
+                        return false;
+                    }
                 }
-                if (currentDiv) {
+                if (currentDiv && currentDisc === 'Kyorugi') {
                     const aDiv = (a.division || a.category || '').toLowerCase();
                     const code = (a.categoryCode || '').toUpperCase();
                     let divMatch = false;
-                    if (currentDiv === 'children') divMatch = code.includes('-CHI-') || code.includes('-CHILD-') || aDiv.includes('children') || (a.age && a.age < 8);
-                    else if (currentDiv === 'sub-junior') divMatch = code.includes('-SUB-') || code.includes('-SUBJUN-') || aDiv.includes('sub-junior') || (a.age && a.age >= 8 && a.age <= 11);
-                    else if (currentDiv === 'cadet') divMatch = code.includes('-CAD-') || aDiv.includes('cadet') || (a.age && a.age >= 12 && a.age <= 14);
-                    else if (currentDiv === 'junior') divMatch = code.includes('-JUN-') || aDiv.includes('junior') || (a.age && a.age >= 15 && a.age <= 17);
-                    else if (currentDiv === 'senior') divMatch = code.includes('-SEN-') || aDiv.includes('senior') || (a.age && a.age >= 17);
+                    if (currentDiv === 'children') divMatch = aDiv === 'children' || code.includes('-CHI-') || code.includes('-CHILD-') || aDiv.includes('children') || (a.age && a.age < 8);
+                    else if (currentDiv === 'sub-junior') divMatch = aDiv === 'sub-junior' || code.includes('-SUB-') || code.includes('-SUBJUN-') || aDiv.includes('sub-junior') || aDiv.includes('sub junior') || (a.age && a.age >= 8 && a.age <= 11);
+                    else if (currentDiv === 'cadet') divMatch = aDiv === 'cadet' || code.includes('-CAD-') || aDiv.includes('cadet') || (a.age && a.age >= 12 && a.age <= 14);
+                    else if (currentDiv === 'junior') divMatch = aDiv === 'junior' || (code.includes('-JUN-') && !code.includes('SUBJUN')) || (aDiv.includes('junior') && !aDiv.includes('sub')) || (a.age && a.age >= 15 && a.age <= 17);
+                    else if (currentDiv === 'senior') divMatch = aDiv === 'senior' || code.includes('-SEN-') || aDiv.includes('senior') || (a.age && a.age >= 17);
                     if (!divMatch && !aDiv.includes(currentDiv)) return false;
                 }
                 if (currentGen) {
@@ -13039,14 +13385,11 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                             <span class="text-xs text-slate-700 font-semibold">${activeTourn.title || 'Official Championship 2026'}</span>
                         </div>
                         <h2 class="text-xl font-black text-slate-900 mt-1">Official Scale &amp; Category Limits Desk</h2>
-                        <p class="text-xs text-slate-600">Standardized Scale Verification &amp; Passbooks for All Divisions with Separate Regular (Black Belt) &amp; Freshers (Color Belt) Categories.</p>
+                        <p class="text-xs text-slate-600">Standardized Scale Verification &amp; Bracket Qualification for All Divisions with Separate Regular (Black Belt) &amp; Freshers (Color Belt) Categories.</p>
                     </div>
                     <div class="flex flex-wrap items-center gap-2">
                         <button type="button" id="btn-weighin-seed-demo" class="tkd-btn tkd-btn-sm tkd-btn-outline font-bold text-xs text-emerald-700 border-emerald-300 hover:bg-emerald-50" onclick="seedDemoWeighInCompetitors()" title="Seed demo competitors across official weight categories">
                             <i class="fa-solid fa-users-viewfinder me-1.5"></i>+ Demo Fighters
-                        </button>
-                        <button type="button" class="tkd-btn tkd-btn-sm tkd-btn-outline font-bold text-xs" onclick="window.app.printAllAthleteCards()">
-                            <i class="fa-solid fa-id-card-clip me-1.5 text-blue-600"></i>Print Passes
                         </button>
                         <button type="button" class="tkd-btn tkd-btn-sm tkd-btn-outline font-bold text-xs" onclick="window.app.printWeighInScaleSheet()">
                             <i class="fa-solid fa-print me-1.5 text-blue-600"></i>Scale Sheet
@@ -13509,7 +13852,7 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                                     ${filteredAthletes.length} Total
                                 </span>
                             </div>
-                            <div class="text-[11px] text-slate-500 font-medium">Official scale check, digital passbook activation, and draws qualification status</div>
+                            <div class="text-[11px] text-slate-500 font-medium">Official scale check and draws qualification status</div>
                         </div>
 
                         <div class="flex items-center gap-2 flex-wrap">
@@ -13558,7 +13901,7 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                                             <td>
                                                 <div class="flex items-center gap-2.5">
                                                     <div class="w-8 h-8 rounded-lg bg-slate-100 border border-slate-200 overflow-hidden shrink-0 flex items-center justify-center">
-                                                        ${a.photo ? `<img src="${a.photo}" class="w-full h-full object-cover" alt="${a.name}">` : `<i class="fa-solid fa-user-ninja text-slate-400 text-xs"></i>`}
+                                                        ${a.photo ? `<img src="${a.photo}" class="w-full h-full object-cover" alt="${a.name}" onerror="this.style.display='none';this.nextElementSibling.style.display='inline-block';"><i style="display:none" class="fa-solid fa-user-ninja text-slate-400 text-xs"></i>` : `<i class="fa-solid fa-user-ninja text-slate-400 text-xs"></i>`}
                                                     </div>
                                                     <div>
                                                         <div class="font-bold text-slate-900 text-xs">${a.name}</div>
@@ -13576,7 +13919,7 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                                                 </div>
                                             </td>
                                             <td>
-                                                <div class="font-bold text-xs text-slate-900">${a.weightClass || 'Under 54kg'}</div>
+                                                <div class="font-bold text-xs text-slate-900">${a.weightClass || a.weightCategory || 'Official Weight'}</div>
                                                 ${a.categoryCode ? `<span class="font-mono text-[9.5px] font-bold text-blue-700 bg-blue-50 px-1.5 py-0.2 rounded border border-blue-200">${a.categoryCode}</span>` : ''}
                                             </td>
                                             <td>
@@ -13598,9 +13941,6 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                                                 <div class="flex items-center justify-end gap-1.5">
                                                     <button type="button" class="tkd-btn tkd-btn-xs tkd-btn-outline font-bold text-blue-600 border-blue-200 hover:bg-blue-50 btn-weighin-add-athlete" data-ath-id="${a.id}" title="Send athlete to active scale station">
                                                         <i class="fa-solid fa-scale-balanced me-1"></i>+ Scale
-                                                    </button>
-                                                    <button type="button" class="tkd-btn tkd-btn-xs tkd-btn-ghost text-slate-600 hover:text-blue-700 btn-weigh-ath-pass" data-ath-id="${a.id}" title="View and print weigh-in passbook / credential ID">
-                                                        <i class="fa-solid fa-id-card-clip"></i> Pass
                                                     </button>
                                                 </div>
                                             </td>
@@ -20998,11 +21338,13 @@ ${templateBg ? `
                 if (a.categoryCode && a.categoryCode === currentCode) return true;
             }
             if (currentWeight && currentWeight !== 'all' && currentWeight !== 'All Weight Classes / Events') {
-                const rawW = (a.weightClass || '').toLowerCase();
+                const rawW = (a.weightClass || a.weightCategory || '').toLowerCase();
                 const targetW = currentWeight.toLowerCase();
-                const targetNum = (currentWeight.match(/\d+/) || [])[0];
-                const matchW = rawW.includes(targetW) || (targetNum && rawW.includes(targetNum));
-                if (!matchW && !rawW.includes(targetW.slice(0, 4))) return false;
+                const aTok = normalizeWeightToken(a.weightClass || a.weightCategory || '');
+                const tTok = normalizeWeightToken(currentWeight);
+                const tokMatch = aTok.num !== null && tTok.num !== null && aTok.num === tTok.num && aTok.isOver === tTok.isOver;
+                const matchW = tokMatch || rawW.includes(targetW) || rawW.includes(targetW.slice(0, 4));
+                if (!matchW) return false;
             }
 
             return true;
@@ -21376,7 +21718,7 @@ ${templateBg ? `
                                                 ${grp.items.map(opt => {
                                                     const isSel = (opt.code && opt.code === currentCode) || (!currentCode && opt.name === currentWeight);
                                                     const isFr = (opt.code || '').includes('-FR') || (opt.tier === 'Freshers');
-                                                    const athCount = allTournAthletes.filter(a => a.categoryCode === opt.code || (a.weightClass && a.weightClass.includes(opt.name))).length;
+                                                    const athCount = allTournAthletes.filter(a => athleteMatchesCategoryOption(a, opt, currentTier, currentDiv, currentGen)).length;
                                                     
                                                     if (isKyorugi) {
                                                         const wtLimit = opt.weightLimit || (typeof formatKyorugiWeight === 'function' ? formatKyorugiWeight(opt) : opt.name);
@@ -21498,7 +21840,7 @@ ${templateBg ? `
                                         <td>
                                             <div class="flex items-center gap-2.5">
                                                 <div class="w-8 h-8 rounded-lg bg-slate-100 border border-slate-300 overflow-hidden shrink-0 flex items-center justify-center">
-                                                    ${a.photo ? `<img src="${a.photo}" class="w-full h-full object-cover">` : `<i class="fa-solid fa-user-ninja text-slate-400 text-xs"></i>`}
+                                                    ${a.photo ? `<img src="${a.photo}" class="w-full h-full object-cover" onerror="this.style.display='none';this.nextElementSibling.style.display='inline-block';"><i style="display:none" class="fa-solid fa-user-ninja text-slate-400 text-xs"></i>` : `<i class="fa-solid fa-user-ninja text-slate-400 text-xs"></i>`}
                                                 </div>
                                                 <div>
                                                     <strong class="text-slate-900 text-xs font-bold block">${a.name}</strong>
@@ -21509,7 +21851,7 @@ ${templateBg ? `
                                         <td>
                                             <div class="space-y-1">
                                                 <div class="flex items-center gap-1.5 flex-wrap">
-                                                    <span class="tkd-badge ${a.discipline === 'Poomsae' ? 'bg-purple-100 text-purple-700' : (a.discipline === 'Virtual Taekwondo' ? 'bg-indigo-100 text-indigo-700' : (a.discipline === 'Kyukpa' ? 'bg-amber-100 text-amber-700' : 'bg-blue-100 text-blue-700'))} text-[10px] font-bold py-0 px-1.5">
+                                                    <span class="tkd-badge ${a.discipline === 'Poomsae' ? 'bg-purple-100 text-purple-700' : (a.discipline === 'Virtual Taekwondo' ? 'bg-indigo-100 text-indigo-700' : (a.discipline === 'Kyukpa' ? 'bg-amber-100 text-amber-700' : (a.discipline === 'Speed Kicking' ? 'bg-cyan-100 text-cyan-800' : 'bg-blue-100 text-blue-700')))} text-[10px] font-bold py-0 px-1.5">
                                                         ${a.discipline || 'Kyorugi'}
                                                     </span>
                                                     ${a.tier ? `<span class="tkd-badge ${a.tier === 'freshers' ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-700'} text-[10px] font-bold py-0 px-1.5 capitalize">${a.tier}</span>` : ''}
@@ -21525,7 +21867,7 @@ ${templateBg ? `
                                             <div class="text-xs text-slate-800 font-semibold">${a.dojangName || 'Affiliated Academy'}</div>
                                             <div class="text-[10px] text-slate-500 font-mono">${a.dojangCode || 'TKD'}</div>
                                         </td>
-                                        <td>${getBeltBadge(a.beltId)}</td>
+                                        <td>${getBeltBadge(a.beltId, a)}</td>
                                         <td>
                                             <span class="tkd-badge tkd-badge-green font-bold text-xs">
                                                 <i class="fa-solid fa-check me-1"></i>Scale Passed (${a.measuredWeight || a.weight} kg)
