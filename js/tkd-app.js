@@ -1442,8 +1442,12 @@
         async syncAthletesWithServer() {
             try {
                 if (window._clearInFlight) return this.getAthletes();
-                const res = await fetch('/api/athletes?t=' + Date.now());
+                const reqStartedAt = Date.now();
+                const res = await fetch('/api/athletes?t=' + reqStartedAt);
                 if (res.ok) {
+                    if (window._clearInFlight || reqStartedAt < (window._localLastClearTimestamp || 0)) {
+                        return this.getAthletes();
+                    }
                     const data = await res.json();
                     const serverClearTs = parseInt(localStorage.getItem('tkd_server_clear_ts') || '0', 10) || 0;
                     const athletesList = data && Array.isArray(data.athletes) ? data.athletes : [];
@@ -1453,17 +1457,22 @@
                         window._localLastClearTimestamp = data.clearTimestamp;
                         localStorage.setItem('tkd_last_clear_ts', String(data.clearTimestamp));
                         localStorage.setItem('tkd_athletes', '[]');
+                        this._athletesRawStr = '[]';
+                        this._athletesCache = [];
                         this.athletes = [];
                         this.notify();
                         if (athletesList.length === 0) {
                             return [];
                         }
                     }
-                    if (window._clearInFlight) {
+                    if (window._clearInFlight || reqStartedAt < (window._localLastClearTimestamp || 0)) {
                         return this.getAthletes();
                     }
                     if (athletesList.length > 0) {
-                        const effectiveServerClearTs = parseInt(localStorage.getItem('tkd_server_clear_ts') || '0', 10) || 0;
+                        const effectiveServerClearTs = Math.max(
+                            parseInt(localStorage.getItem('tkd_server_clear_ts') || '0', 10) || 0,
+                            window._localLastClearTimestamp || 0
+                        );
                         const localList = JSON.parse(localStorage.getItem('tkd_athletes') || '[]');
                         const localArr = Array.isArray(localList) ? localList : [];
                         const nowMs = Date.now();
@@ -2394,11 +2403,42 @@
 
     // Cross-Device Real-Time Match Data Push (/api/live-sync)
     let _lastPushedLocalTimestamp = 0;
+    function applyLocalClearAllState(clearTs = Date.now()) {
+        clearTimeout(_livePushDebounceTimer);
+        clearTimeout(window._athletesSyncDebounce);
+        window._localLastClearTimestamp = clearTs;
+        _lastPushedLocalTimestamp = clearTs;
+        _lastServerSyncTimestamp = clearTs;
+        localStorage.setItem('tkd_last_clear_ts', String(clearTs));
+        localStorage.setItem('tkd_athletes', '[]');
+        localStorage.setItem('tkd_competitors_v3', '[]');
+        localStorage.setItem('tkd_competitors_v1', '[]');
+        localStorage.setItem('tkd_brackets_v3', '{}');
+        localStorage.setItem('tkd_draws', '{}');
+        localStorage.setItem('tkd_division_courts_v1', '{}');
+        localStorage.setItem('tkd_initialized_v3', '1');
+        localStorage.setItem('tkd_sync_meta_v3', JSON.stringify({
+            resetAt: clearTs,
+            competitorsUpdatedAt: clearTs,
+            bracketUpdatedAt: {},
+            courtUpdatedAt: {},
+            settingsUpdatedAt: clearTs
+        }));
+        window._weighInQueue = [];
+        if (typeof store !== 'undefined') {
+            store._athletesRawStr = '[]';
+            store._athletesCache = [];
+            store.athletes = [];
+            if (typeof store.notify === 'function') store.notify();
+        }
+    }
+
     function pushLiveMatchDataToServer(data = {}) {
         if (_isPushingLiveSync) return;
         _lastPushedLocalTimestamp = Date.now();
         clearTimeout(_livePushDebounceTimer);
         _livePushDebounceTimer = setTimeout(async () => {
+            if (window._clearInFlight && !data.clearAll) return;
             _isPushingLiveSync = true;
             try {
                 let brackets = data.brackets;
@@ -2417,7 +2457,7 @@
                 const res = await fetch('/api/live-sync', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ brackets, competitors, divisionCourts })
+                    body: JSON.stringify({ brackets, competitors, divisionCourts, clearAll: Boolean(data.clearAll) })
                 });
                 if (res.ok) {
                     const json = await res.json();
@@ -2437,42 +2477,39 @@
     // Cross-Device Real-Time Match Data Polling (/api/live-sync)
     async function pollLiveMatchDataFromServer() {
         if (_isPushingLiveSync || window._clearInFlight) return;
+        const reqStartedAt = Date.now();
         try {
-            const res = await fetch('/api/live-sync?t=' + Date.now());
+            const res = await fetch('/api/live-sync?t=' + reqStartedAt);
             if (!res.ok) return;
+            if (_isPushingLiveSync || window._clearInFlight || reqStartedAt < (window._localLastClearTimestamp || 0)) {
+                return;
+            }
             const json = await res.json();
             if (!json || !json.success) return;
 
             const serverClearTs = parseInt(localStorage.getItem('tkd_server_clear_ts') || '0', 10) || 0;
-            if (window._clearInFlight) {
+            if (window._clearInFlight || reqStartedAt < (window._localLastClearTimestamp || 0)) {
                 return;
             }
             _lastServerSyncTimestamp = Math.max(_lastServerSyncTimestamp || 0, json.timestamp || Date.now());
 
             let updatedAny = false;
+            let didGlobalClear = false;
 
             // 0. Simultaneous Global Clear Event across devices
             if (json.clearTimestamp && json.clearTimestamp > serverClearTs) {
                 localStorage.setItem('tkd_server_clear_ts', String(json.clearTimestamp));
-                window._localLastClearTimestamp = json.clearTimestamp;
-                localStorage.setItem('tkd_last_clear_ts', String(json.clearTimestamp));
-                localStorage.setItem('tkd_athletes', '[]');
-                localStorage.setItem('tkd_competitors_v3', '[]');
-                localStorage.setItem('tkd_competitors_v1', '[]');
-                localStorage.setItem('tkd_brackets_v3', '{}');
-                localStorage.setItem('tkd_draws', '{}');
-                localStorage.setItem('tkd_division_courts_v1', '{}');
-                window._weighInQueue = [];
-                if (typeof store !== 'undefined') {
-                    store.athletes = [];
-                    if (typeof store.notify === 'function') store.notify();
-                }
+                applyLocalClearAllState(json.clearTimestamp);
                 updatedAny = true;
+                didGlobalClear = true;
             }
 
             // 1. Athletes Live Sync across devices (authoritative server snapshot + in-flight local adds)
             if (json.athletes && Array.isArray(json.athletes) && json.athletes.length > 0) {
-                const effectiveServerClearTs = parseInt(localStorage.getItem('tkd_server_clear_ts') || '0', 10) || 0;
+                const effectiveServerClearTs = Math.max(
+                    parseInt(localStorage.getItem('tkd_server_clear_ts') || '0', 10) || 0,
+                    window._localLastClearTimestamp || 0
+                );
                 let curAthletes = [];
                 try { curAthletes = JSON.parse(localStorage.getItem('tkd_athletes') || '[]'); } catch(e) {}
                 if (!Array.isArray(curAthletes)) curAthletes = [];
@@ -2597,7 +2634,7 @@
                 // Reactive update for Draws iframe
                 const drawsIframe = document.getElementById('tkd-draws-iframe');
                 if (drawsIframe && drawsIframe.contentWindow) {
-                    try { drawsIframe.contentWindow.postMessage({ type: 'TKD_RELOAD_BRACKETS', competitors: json.competitors, brackets: json.brackets, courts: json.divisionCourts, clearAll: !!(json.clearTimestamp && json.clearTimestamp >= (window._localLastClearTimestamp || 0)) }, '*'); } catch(e) {}
+                    try { drawsIframe.contentWindow.postMessage({ type: 'TKD_RELOAD_BRACKETS', competitors: json.competitors, brackets: json.brackets, courts: json.divisionCourts, clearAll: didGlobalClear || !!(json.clearTimestamp && json.clearTimestamp >= (window._localLastClearTimestamp || 0)) }, '*'); } catch(e) {}
                 }
                 // Reactive update for ALL active sections across Admin/Organizer/WeighIn/Categories/Results
                 refreshActiveViewAfterSync();
@@ -11263,52 +11300,37 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                 if (!confirm('Are you sure you want to completely CLEAR ALL athletes from the roster and tournament draws? This will remove all competitors on ALL devices.')) return;
 
                 const clearTs = Date.now();
-                window._localLastClearTimestamp = clearTs;
-                _lastPushedLocalTimestamp = clearTs;
-                _lastServerSyncTimestamp = clearTs;
-                localStorage.setItem('tkd_last_clear_ts', String(clearTs));
-
-                // 1. Reset local storage
-                localStorage.setItem('tkd_athletes', JSON.stringify([]));
-                localStorage.setItem('tkd_competitors_v3', JSON.stringify([]));
-                localStorage.setItem('tkd_competitors_v1', JSON.stringify([]));
-                localStorage.setItem('tkd_brackets_v3', JSON.stringify({}));
-                localStorage.setItem('tkd_draws', JSON.stringify({}));
-                localStorage.setItem('tkd_division_courts_v1', JSON.stringify({}));
                 localStorage.setItem('tkd_upi_payments', JSON.stringify([]));
-                window._weighInQueue = [];
+                applyLocalClearAllState(clearTs);
 
-                // 2. Reset in-memory store
-                store.athletes = [];
-                store.notify();
-
-                // 3. Delete on server (await completion before re-syncing)
+                // Delete on server (await completion before re-syncing)
                 window._clearInFlight = true;
                 try {
-                    const [delRes] = await Promise.allSettled([
-                        fetch('/api/athletes', { method: 'DELETE' }),
+                    const results = await Promise.allSettled([
+                        fetch('/api/athletes', { method: 'DELETE' }).then(r => r.ok ? r.json() : null),
                         fetch('/api/live-sync', {
                             method: 'POST',
                             headers: { 'Content-Type': 'application/json' },
                             body: JSON.stringify({ athletes: [], competitors: [], brackets: {}, divisionCourts: {}, clearAll: true })
-                        })
+                        }).then(r => r.ok ? r.json() : null)
                     ]);
-                    if (delRes && delRes.status === 'fulfilled' && delRes.value && delRes.value.ok) {
-                        try {
-                            const dJson = await delRes.value.json();
-                            if (dJson && dJson.clearTimestamp) {
-                                localStorage.setItem('tkd_server_clear_ts', String(dJson.clearTimestamp));
-                            }
-                        } catch (e) {}
+                    let maxClearTs = 0;
+                    results.forEach(r => {
+                        if (r.status === 'fulfilled' && r.value && r.value.clearTimestamp) {
+                            maxClearTs = Math.max(maxClearTs, Number(r.value.clearTimestamp) || 0);
+                        }
+                    });
+                    if (maxClearTs > 0) {
+                        localStorage.setItem('tkd_server_clear_ts', String(maxClearTs));
                     }
                 } finally {
                     window._clearInFlight = false;
                 }
 
-                // 4. Notify draws iframe
+                // Notify draws iframe
                 const drawsIframe = document.getElementById('tkd-draws-iframe');
                 if (drawsIframe && drawsIframe.contentWindow) {
-                    try { drawsIframe.contentWindow.postMessage({ type: 'TKD_CLEAR_ALL_DATA' }, '*'); } catch(e) {}
+                    try { drawsIframe.contentWindow.postMessage({ type: 'TKD_CLEAR_ALL_DATA', clearAll: true, clearAt: clearTs }, '*'); } catch(e) {}
                 }
 
                 if (typeof showToast === 'function') showToast('All athletes and tournament draws have been cleared successfully across all devices.', 'success');
@@ -17020,7 +17042,7 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
 
                 <!-- Full Embedded Draws Engine Iframe -->
                 <div class="relative w-full bg-slate-900 rounded-2xl overflow-hidden shadow-lg border border-slate-200">
-                    <iframe id="tkd-draws-iframe" src="draws-app/index.html?v=505" class="w-full border-0 block bg-slate-950" style="height: calc(100vh - 170px); min-height: 850px;" allow="fullscreen"></iframe>
+                    <iframe id="tkd-draws-iframe" src="draws-app/index.html?v=506" class="w-full border-0 block bg-slate-950" style="height: calc(100vh - 170px); min-height: 850px;" allow="fullscreen"></iframe>
                 </div>
             </div>
         `;
@@ -18526,42 +18548,51 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                 document.querySelectorAll('.jury-conduct-modal-overlay, #tkd-jury-conduct-modal').forEach(m => m.remove());
             }
         }
-        if (e.data.type === 'TKD_CLEAR_ALL_DATA') {
-            const clearTs = Date.now();
-            window._localLastClearTimestamp = clearTs;
-            _lastPushedLocalTimestamp = clearTs;
-            _lastServerSyncTimestamp = clearTs;
-            localStorage.setItem('tkd_last_clear_ts', String(clearTs));
-            localStorage.setItem('tkd_athletes', JSON.stringify([]));
-            localStorage.setItem('tkd_competitors_v3', JSON.stringify([]));
-            localStorage.setItem('tkd_competitors_v1', JSON.stringify([]));
-            localStorage.setItem('tkd_brackets_v3', JSON.stringify({}));
-            localStorage.setItem('tkd_draws', JSON.stringify({}));
-            localStorage.setItem('tkd_division_courts_v1', JSON.stringify({}));
-            window._weighInQueue = [];
-            if (typeof store !== 'undefined') {
-                store.athletes = [];
-                if (typeof store.notify === 'function') store.notify();
-            }
+        if (e.data.type === 'TKD_CLEAR_ALL_DATA' || e.data.clearAll === true) {
+            const clearTs = Number(e.data.clearAt) || Date.now();
+            applyLocalClearAllState(clearTs);
             window._clearInFlight = true;
             Promise.allSettled([
-                fetch('/api/athletes', { method: 'DELETE' }).then(r => r.json()).then(d => {
-                    if (d && d.clearTimestamp) localStorage.setItem('tkd_server_clear_ts', String(d.clearTimestamp));
-                }),
+                fetch('/api/athletes', { method: 'DELETE' }).then(r => r.ok ? r.json() : null),
                 fetch('/api/live-sync', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ athletes: [], competitors: [], brackets: {}, divisionCourts: {}, clearAll: true })
-                })
-            ]).finally(() => { window._clearInFlight = false; });
-            const mainContainer = document.getElementById('main-content');
-            const currentUser = (typeof store !== 'undefined') ? store.getCurrentUser() : null;
-            if (currentUser && currentUser.role === 'organizer' && typeof renderOrganizerDashboard === 'function') {
-                renderOrganizerDashboard(mainContainer, 'athletes', currentUser);
+                }).then(r => r.ok ? r.json() : null)
+            ]).then((results) => {
+                let maxClearTs = 0;
+                results.forEach(r => {
+                    if (r.status === 'fulfilled' && r.value && r.value.clearTimestamp) {
+                        maxClearTs = Math.max(maxClearTs, Number(r.value.clearTimestamp) || 0);
+                    }
+                });
+                if (maxClearTs > 0) {
+                    localStorage.setItem('tkd_server_clear_ts', String(maxClearTs));
+                }
+            }).finally(() => { window._clearInFlight = false; });
+
+            if (!document.getElementById('tkd-draws-iframe')) {
+                const mainContainer = document.getElementById('main-content');
+                const currentUser = (typeof store !== 'undefined') ? store.getCurrentUser() : null;
+                if (currentUser && currentUser.role === 'organizer' && typeof renderOrganizerDashboard === 'function') {
+                    renderOrganizerDashboard(mainContainer, 'athletes', currentUser);
+                } else if (currentUser && currentUser.role === 'admin' && typeof renderAdminDashboard === 'function') {
+                    renderAdminDashboard(mainContainer, 'athletes', currentUser);
+                }
             }
             return;
         }
         if (e.data.type === 'TKD_DRAWS_UPDATED' || e.data.type === 'TKD_COMPETITORS_UPDATED' || e.data.type === 'TKD_COURTS_UPDATED') {
+            if (e.data.courts && typeof e.data.courts === 'object') {
+                try {
+                    localStorage.setItem('tkd_division_courts_v1', JSON.stringify(e.data.courts));
+                } catch(err) {}
+            }
+            if (e.data.brackets && typeof e.data.brackets === 'object') {
+                try {
+                    localStorage.setItem('tkd_brackets_v3', JSON.stringify(e.data.brackets));
+                } catch(err) {}
+            }
             if (e.data.competitors && Array.isArray(e.data.competitors)) {
                 try {
                     const purgeNames = new Set(['sameer', 'purvi', 'darshan', 'ath-405901']);
@@ -18573,25 +18604,37 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                     });
                     localStorage.setItem('tkd_competitors_v3', JSON.stringify(cleanC));
                     localStorage.setItem('tkd_competitors_v1', JSON.stringify(cleanC));
-                    pushLiveMatchDataToServer({ competitors: cleanC });
+                    if (cleanC.length === 0 && Object.keys(e.data.brackets || {}).length === 0) {
+                        applyLocalClearAllState(Date.now());
+                        window._clearInFlight = true;
+                        Promise.allSettled([
+                            fetch('/api/athletes', { method: 'DELETE' }),
+                            fetch('/api/live-sync', {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify({ athletes: [], competitors: [], brackets: {}, divisionCourts: {}, clearAll: true })
+                            })
+                        ]).finally(() => { window._clearInFlight = false; });
+                        return;
+                    }
+                    pushLiveMatchDataToServer({
+                        competitors: cleanC,
+                        brackets: e.data.brackets,
+                        divisionCourts: e.data.courts
+                    });
                 } catch(err) {}
+            } else {
+                if (e.data.courts && typeof e.data.courts === 'object') {
+                    pushLiveMatchDataToServer({ divisionCourts: e.data.courts });
+                }
+                if (e.data.brackets && typeof e.data.brackets === 'object') {
+                    pushLiveMatchDataToServer({ brackets: e.data.brackets });
+                }
             }
             if (!_isSyncingDrawsToStore && !_isSyncingTournamentToDraws) {
                 if (typeof window.syncManualDrawsCompetitorsToStore === 'function') {
                     window.syncManualDrawsCompetitorsToStore();
                 }
-            }
-            if (e.data.courts && typeof e.data.courts === 'object') {
-                try {
-                    localStorage.setItem('tkd_division_courts_v1', JSON.stringify(e.data.courts));
-                    pushLiveMatchDataToServer({ divisionCourts: e.data.courts });
-                } catch(err) {}
-            }
-            if (e.data.brackets && typeof e.data.brackets === 'object') {
-                try {
-                    localStorage.setItem('tkd_brackets_v3', JSON.stringify(e.data.brackets));
-                    pushLiveMatchDataToServer({ brackets: e.data.brackets });
-                } catch(err) {}
             }
             // Re-render Jury court sheet if currently open to reflect updated matches/players
             clearTimeout(window._juryMsgDebounce);
