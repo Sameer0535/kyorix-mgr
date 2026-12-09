@@ -531,14 +531,29 @@
                         }
                     });
 
-                    // Active purge of dummy test IDs only
-                    const demoNames = new Set(['ath-405901']);
+                    // Active purge of dummy test & demo seed IDs
+                    const demoNames = new Set([
+                        'ath-405901', 'anjanaya', 'lee dae-hoon', 'alexei denisenko', 'joel gonzalez',
+                        'servet tazegul', 'ahmad abughaush', 'jade jones', 'eva calvo', 'hedaya malak',
+                        'kimia alizadeh', 'marc-andre', 'park tae-joon', "vito dell'aquila",
+                        'cheick sallah cisse', 'lutalo muhammad', 'milad beigi', 'albert gaun',
+                        'aarav gupta', 'reyansh sharma', 'vivaan jain', 'atharv joshi',
+                        'ananya singh', 'diya verma', 'myra patel', 'kavya nair',
+                        'kabir rao', 'aditya mehta', 'rohan kapoor', 'arjun reddy',
+                        'aryan & ishita', 'rishi & tanvi', 'dhruv & meera', 'chen wei', 'yuki saito',
+                        'alex miller', 'ryan clark', 'liam davis', 'elena rostova', 'clara martin',
+                        'maria rossi', 'david kim', 'kenji sato', 'lucas silva', 'chloe dupont',
+                        'anna schmidt', 'sophie brown', 'tyler vance', 'leo sparks', 'mason reed',
+                        'jordan lee', 'sam rivera', 'taylor swift'
+                    ]);
                     const beforeLenA = parsed.length;
                     parsed = parsed.filter(a => {
                         if (!a) return false;
                         const id = String(a.id || '').toLowerCase();
                         const athId = String(a.athleteId || '').toLowerCase();
                         const n = (a.name || '').trim().toLowerCase();
+                        if (/^dasara_\d+$/i.test(id) || /^ind-5600\d+$/i.test(athId)) return false;
+                        if (/^c\d+$/i.test(id) || /^(kf|pm|sk|brk|vt|g4)_/i.test(id) || id.startsWith('c_large_')) return false;
                         if (id.startsWith('ath-demo-') || athId.startsWith('ath-1082') || id === 'ath-405901' || athId === 'ath-405901') return false;
                         if (demoNames.has(n)) return false;
                         return true;
@@ -1480,7 +1495,7 @@
                         const matchedLocalIndices = new Set();
 
                         athletesList.forEach(rawSrvAth => {
-                            if (!rawSrvAth) return;
+                            if (!rawSrvAth || isStrictDemoSeedRecord(rawSrvAth)) return;
                             const srvTs = Date.parse(rawSrvAth.updatedAt || rawSrvAth.syncedAt || rawSrvAth.createdAt || '') || 0;
                             if (effectiveServerClearTs > 0 && srvTs > 0 && srvTs <= effectiveServerClearTs) {
                                 return;
@@ -2327,26 +2342,42 @@
 
     // Mock Sample Seed Competitor Names to always exclude from draws engine
     const MOCK_SAMPLE_NAMES = new Set([
-        'lee dae-hoon', 'alexei denisenko', 'joel gonzalez', 'servet tazegul', 'ahmad abughaush',
+        'anjanaya', 'lee dae-hoon', 'alexei denisenko', 'joel gonzalez', 'servet tazegul', 'ahmad abughaush',
         'jade jones', 'eva calvo', 'hedaya malak', 'kimia alizadeh', 'marc-andre', 'park tae-joon',
         "vito dell'aquila", 'cheick sallah cisse', 'lutalo muhammad', 'milad beigi', 'albert gaun',
-        'oussama oueslati', 'steven lopez', 'aaron cook', 'nikita rafalovich'
+        'oussama oueslati', 'steven lopez', 'aaron cook', 'nikita rafalovich',
+        'aarav gupta', 'reyansh sharma', 'vivaan jain', 'atharv joshi',
+        'ananya singh', 'diya verma', 'myra patel', 'kavya nair',
+        'kabir rao', 'aditya mehta', 'rohan kapoor', 'arjun reddy',
+        'aryan & ishita', 'rishi & tanvi', 'dhruv & meera', 'chen wei', 'yuki saito',
+        'alex miller', 'ryan clark', 'liam davis', 'elena rostova', 'clara martin', 'maria rossi',
+        'david kim', 'kenji sato', 'lucas silva', 'chloe dupont', 'anna schmidt', 'sophie brown',
+        'tyler vance', 'leo sparks', 'mason reed', 'jordan lee', 'sam rivera', 'taylor swift'
     ]);
+
+    function isStrictDemoSeedRecord(c) {
+        if (!c) return false;
+        const n = (c.name || '').trim().toLowerCase();
+        const id = String(c.id || '').trim().toLowerCase();
+        const athId = String(c.athleteId || '').trim().toLowerCase();
+        if (/^dasara_\d+$/i.test(id) || /^ind-5600\d+$/i.test(athId)) return true;
+        if (/^(kf|pm|sk|brk|vt|g4)_/i.test(id) || id.startsWith('c_large_') || /^c\d+$/.test(id)) return true;
+        if (id.startsWith('ath-demo-') || athId.startsWith('ath-1082') || id === 'ath-405901' || athId === 'ath-405901') return true;
+        if (MOCK_SAMPLE_NAMES.has(n)) return true;
+        return false;
+    }
 
     function isMockSampleCompetitor(c) {
         if (!c) return true;
+        if (isStrictDemoSeedRecord(c)) return true;
         const n = (c.name || '').trim().toLowerCase();
         const id = String(c.id || '').toLowerCase();
-        const athId = String(c.athleteId || '').toLowerCase();
         const wt = String(c.weightClass || '').toLowerCase();
         const age = String(c.ageCategory || '').toLowerCase();
 
         // Strip Senior U-58 or dummy players
         if (wt.includes('58') || wt.includes('u-58') || (age.includes('senior') && wt.includes('58'))) return true;
         if (/^player\s+\d+/i.test(n) || id.startsWith('c_large_')) return true;
-        if (id.startsWith('ath-demo-') || athId.startsWith('ath-1082') || id === 'ath-405901' || athId === 'ath-405901') return true;
-        if (/^c\d+$/.test(id)) return true;
-        if (MOCK_SAMPLE_NAMES.has(n)) return true;
         return false;
     }
     window.isMockSampleCompetitor = isMockSampleCompetitor;
@@ -2518,7 +2549,7 @@
                 const matchedCurIndices = new Set();
 
                 json.athletes.forEach(rawSrvAth => {
-                    if (!rawSrvAth) return;
+                    if (!rawSrvAth || isStrictDemoSeedRecord(rawSrvAth)) return;
                     const srvTs = Date.parse(rawSrvAth.updatedAt || rawSrvAth.syncedAt || rawSrvAth.createdAt || '') || 0;
                     if (effectiveServerClearTs > 0 && srvTs > 0 && srvTs <= effectiveServerClearTs) {
                         return;
@@ -16996,6 +17027,11 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
     }
 
     function renderDrawsViewer(container) {
+        const existingIframe = document.getElementById('tkd-draws-iframe');
+        if (existingIframe && container && container.contains(existingIframe)) {
+            // Keep mounted iframe alive so background store.notify() renders never flicker or reload Draws
+            return;
+        }
         const user = store.getCurrentUser();
         const tournaments = (store.getTournaments ? store.getTournaments() : []) || [];
         const selectedTournId = store.getSelectedTournamentId ? store.getSelectedTournamentId() : null;
@@ -17042,7 +17078,7 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
 
                 <!-- Full Embedded Draws Engine Iframe -->
                 <div class="relative w-full bg-slate-900 rounded-2xl overflow-hidden shadow-lg border border-slate-200">
-                    <iframe id="tkd-draws-iframe" src="draws-app/index.html?v=506" class="w-full border-0 block bg-slate-950" style="height: calc(100vh - 170px); min-height: 850px;" allow="fullscreen"></iframe>
+                    <iframe id="tkd-draws-iframe" src="draws-app/index.html?v=507" class="w-full border-0 block bg-slate-950" style="height: calc(100vh - 170px); min-height: 850px;" allow="fullscreen"></iframe>
                 </div>
             </div>
         `;
@@ -17050,15 +17086,17 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
         // Auto-poll server on opening draws to sync latest live cross-device data
         setTimeout(() => { if (typeof pollLiveMatchDataFromServer === "function") pollLiveMatchDataFromServer(); }, 150);
 
-        // Notify iframe to reload latest brackets from localStorage
-        setTimeout(() => {
-            const drawsIframe = document.getElementById('tkd-draws-iframe');
-            if (drawsIframe && drawsIframe.contentWindow) {
+        // Notify iframe once loaded so latest brackets from localStorage apply without racing mount
+        const drawsIframeEl = document.getElementById('tkd-draws-iframe');
+        if (drawsIframeEl) {
+            drawsIframeEl.addEventListener('load', () => {
                 try {
-                    drawsIframe.contentWindow.postMessage({ type: 'TKD_RELOAD_BRACKETS' }, '*');
+                    if (drawsIframeEl.contentWindow) {
+                        drawsIframeEl.contentWindow.postMessage({ type: 'TKD_RELOAD_BRACKETS' }, '*');
+                    }
                 } catch(e) {}
-            }
-        }, 300);
+            }, { once: true });
+        }
 
         // Sync Athletes Button Click
         const syncBtn = document.getElementById('btn-sync-draws-roster');
