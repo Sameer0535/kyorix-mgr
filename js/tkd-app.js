@@ -2052,19 +2052,45 @@
                 updatedAny = true;
             }
 
-            // 1. Athletes Live Sync across devices
-            if (json.athletes && Array.isArray(json.athletes)) {
-                if (json.athletes.length > 0) {
-                    const serverAthletesStr = JSON.stringify(json.athletes);
-                    const currentAthletesStr = localStorage.getItem('tkd_athletes') || '[]';
-                    if (currentAthletesStr !== serverAthletesStr) {
-                        localStorage.setItem('tkd_athletes', serverAthletesStr);
-                        if (typeof store !== 'undefined') {
-                            store.athletes = json.athletes;
-                            if (typeof store.notify === 'function') store.notify();
+            // 1. Athletes Live Sync across devices (non-destructive merge)
+            if (json.athletes && Array.isArray(json.athletes) && json.athletes.length > 0) {
+                let curAthletes = [];
+                try { curAthletes = JSON.parse(localStorage.getItem('tkd_athletes') || '[]'); } catch(e) {}
+                if (!Array.isArray(curAthletes)) curAthletes = [];
+                const mergedAthletes = [...curAthletes];
+                let changed = false;
+                json.athletes.forEach(srvAth => {
+                    if (!srvAth) return;
+                    const srvId = (srvAth.id || '').toString().trim();
+                    const srvAthId = (srvAth.athleteId || '').toString().trim();
+                    const srvRegId = (srvAth.registrationId || srvAth.kyorixRegistrationId || '').toString().trim();
+                    const idx = mergedAthletes.findIndex(a => {
+                        if (!a) return false;
+                        const aId = (a.id || '').toString().trim();
+                        const aAthId = (a.athleteId || '').toString().trim();
+                        const aRegId = (a.registrationId || a.kyorixRegistrationId || '').toString().trim();
+                        if (srvId && (aId === srvId || aAthId === srvId)) return true;
+                        if (srvAthId && (aId === srvAthId || aAthId === srvAthId)) return true;
+                        if (srvRegId && aRegId && aRegId === srvRegId) return true;
+                        return false;
+                    });
+                    if (idx !== -1) {
+                        const next = { ...mergedAthletes[idx], ...srvAth };
+                        if (JSON.stringify(mergedAthletes[idx]) !== JSON.stringify(next)) {
+                            mergedAthletes[idx] = next;
+                            changed = true;
                         }
-                        updatedAny = true;
+                    } else {
+                        mergedAthletes.unshift(srvAth);
+                        changed = true;
                     }
+                });
+                if (changed) {
+                    localStorage.setItem('tkd_athletes', JSON.stringify(mergedAthletes));
+                    if (typeof store !== 'undefined' && typeof store.notify === 'function') {
+                        store.notify();
+                    }
+                    updatedAny = true;
                 }
             }
 
