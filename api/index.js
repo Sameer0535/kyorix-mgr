@@ -1637,7 +1637,16 @@ module.exports = async function handler(req, res) {
                     )) {
                         return true;
                     }
-                    if (fullName && academy &&
+                    const existingRegId = (a.registrationId || a.kyorixRegistrationId || '').toString().trim();
+                    const existingLocalId = (a.localAthleteId || a.athleteId || '').toString().trim();
+                    const hasConflictingRegId = Boolean(incomingRegId && existingRegId && existingRegId !== incomingRegId);
+                    const hasConflictingLocalId = Boolean(localId && existingLocalId && existingLocalId !== localId);
+                    const dobA = (a.dateOfBirth || a.dob || '').toString().slice(0, 10);
+                    const dobB = (dob || '').toString().slice(0, 10);
+                    const dobCompatible = !dobA || !dobB || dobA === dobB;
+
+                    if (!hasConflictingRegId && !hasConflictingLocalId && dobCompatible &&
+                        fullName && academy &&
                         (a.name || '').trim().toLowerCase() === fullName.toLowerCase() &&
                         (a.dojangName || a.academyName || a.club || '').trim().toLowerCase() === academy.toLowerCase()) {
                         return true;
@@ -1646,8 +1655,11 @@ module.exports = async function handler(req, res) {
                 });
 
                 const existing = existingIdx >= 0 ? currentAthletes[existingIdx] : null;
+                const uniqueFallbackId = incomingRegId
+                    ? `ath-reg-${incomingRegId}`
+                    : ('ath-' + Date.now().toString(36) + '-' + Math.floor(100 + Math.random() * 900));
                 const assignedKyorixAthleteId = (existing && (existing.kyorixAthleteId || existing.id))
-                    || (localId ? (localId.startsWith('ath-') ? localId : `ath-${localId}`) : ('ath-' + Date.now().toString(36) + '-' + Math.floor(100 + Math.random() * 900)));
+                    || (localId ? (localId.startsWith('ath-') ? localId : `ath-${localId}`) : uniqueFallbackId);
                 const assignedKyorixRegId = (existing && (existing.kyorixRegistrationId || existing.registrationId))
                     || incomingRegId
                     || ('KKC-REG-' + (localId || Date.now().toString(36)));
