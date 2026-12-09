@@ -573,10 +573,36 @@ function sendJson(res, statusCode, data) {
     res.writeHead(statusCode, {
         'Content-Type': 'application/json; charset=utf-8',
         'Access-Control-Allow-Origin': '*',
-        'Access-Control-Allow-Methods': 'GET, POST, PATCH, PUT, DELETE, OPTIONS',
-        'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Kyorix-API-Key, x-kyorix-api-key'
+        'Access-Control-Allow-Methods': 'GET, POST, PATCH, PUT, DELETE, HEAD, OPTIONS',
+        'Access-Control-Allow-Headers': 'Content-Type, Accept, Authorization, X-Kyorix-API-Key, x-kyorix-api-key, X-Idempotency-Key, x-idempotency-key, X-Kyorix-Signature, x-kyorix-signature'
     });
     res.end(JSON.stringify(data));
+}
+
+function normalizeIncomingGender(rawGender) {
+    const g = String(rawGender || 'Male').trim().toUpperCase();
+    if (g.startsWith('F')) return 'Female';
+    if (g.startsWith('O')) return 'Other';
+    return 'Male';
+}
+
+function normalizeSyncedStatus(rawStatus, existingStatus) {
+    if (existingStatus === 'Passed') return 'Passed';
+    const s = String(rawStatus || '').trim().toUpperCase();
+    if (s === 'SUBMITTED' || s === 'PENDING') return 'Pending';
+    if (s === 'APPROVED' || s === 'CONFIRMED') return 'Confirmed';
+    return existingStatus || 'Confirmed';
+}
+
+function resolveRequestedPath(req, parsedUrl) {
+    let pathname = (parsedUrl && parsedUrl.pathname) ? parsedUrl.pathname : '/';
+    if ((pathname === '/api/index' || pathname === '/api/index.js' || pathname === '/api') && parsedUrl.query && parsedUrl.query.__path) {
+        pathname = Array.isArray(parsedUrl.query.__path) ? parsedUrl.query.__path[0] : parsedUrl.query.__path;
+        delete parsedUrl.query.__path;
+    }
+    if (!pathname.startsWith('/')) pathname = '/' + pathname;
+    if (pathname.length > 1) pathname = pathname.replace(/\/+$/, '');
+    return pathname;
 }
 
 module.exports = async function handler(req, res) {
@@ -584,15 +610,15 @@ module.exports = async function handler(req, res) {
     if (req.method === 'OPTIONS') {
         res.writeHead(204, {
             'Access-Control-Allow-Origin': '*',
-            'Access-Control-Allow-Methods': 'GET, POST, PATCH, PUT, DELETE, OPTIONS',
-            'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Kyorix-API-Key, x-kyorix-api-key'
+            'Access-Control-Allow-Methods': 'GET, POST, PATCH, PUT, DELETE, HEAD, OPTIONS',
+            'Access-Control-Allow-Headers': 'Content-Type, Accept, Authorization, X-Kyorix-API-Key, x-kyorix-api-key, X-Idempotency-Key, x-idempotency-key, X-Kyorix-Signature, x-kyorix-signature'
         });
         res.end();
         return;
     }
 
     const parsedUrl = url.parse(req.url, true);
-    const pathname = parsedUrl.pathname;
+    const pathname = resolveRequestedPath(req, parsedUrl);
     const method = req.method;
 
     // =========================================================================
@@ -600,11 +626,36 @@ module.exports = async function handler(req, res) {
     // =========================================================================
 
     // 0A. GET /api/v1/health (Public health check)
-    if (method === 'GET' && pathname === '/api/v1/health') {
+    if ((method === 'GET' || method === 'HEAD') && pathname === '/api/v1/health') {
+        if (method === 'HEAD') {
+            res.writeHead(200, {
+                'Content-Type': 'application/json; charset=utf-8',
+                'Access-Control-Allow-Origin': '*'
+            });
+            res.end();
+            return;
+        }
         return sendJson(res, 200, {
             status: 'ok',
             version: '1.0',
             serverTime: new Date().toISOString()
+        });
+    }
+
+    // 0B-GET. GET /api/v1/athletes/sync (Inspect synced athletes via JSON)
+    if (method === 'GET' && pathname === '/api/v1/athletes/sync') {
+        if (!authenticateApiKey(req)) {
+            return sendJson(res, 401, {
+                success: false,
+                error: 'Unauthorized: Invalid or missing X-Kyorix-API-Key header.'
+            });
+        }
+        const synced = getAthletesServer().filter(a => a && a.syncedFrom === 'kukkiwon-cup-championship');
+        return sendJson(res, 200, {
+            success: true,
+            count: synced.length,
+            athletes: synced,
+            timestamp: _lastSyncTimestamp
         });
     }
 
@@ -618,9 +669,10 @@ module.exports = async function handler(req, res) {
         }
 
         try {
+            const headerIdempotencyKey = (req.headers['x-idempotency-key'] || '').toString().trim();
             const body = await parseJsonBody(req);
-            const rawList = Array.isArray(body) 
-                ? body 
+            const rawList = Array.isArray(body)
+                ? body
                 : (Array.isArray(body.athletes) ? body.athletes : (body && typeof body === 'object' && Object.keys(body).length > 0 ? [body] : []));
 
             if (rawList.length === 0) {
@@ -634,35 +686,93 @@ module.exports = async function handler(req, res) {
             const ingestedAthletes = [];
 
             for (const item of rawList) {
-                if (!item) continue;
-                const localId = item.localAthleteId || item.athleteId || item.id;
+                if (!item || typeof item !== 'object') continue;
+
+                const localId = (item.athleteId || item.localAthleteId || item.id || '').toString().trim();
+                const incomingRegId = (item.registrationId || item.kyorixRegistrationId || '').toString().trim();
+                const itemIdempotencyKey = (item.idempotencyKey || (rawList.length === 1 ? headerIdempotencyKey : '') || '').toString().trim();
+
                 const firstName = (item.firstName || '').trim();
                 const lastName = (item.lastName || '').trim();
                 let fullName = (item.name || `${firstName} ${lastName}`).trim();
                 if (!fullName && localId) fullName = `Athlete ${localId}`;
 
-                const academy = item.academyName || item.dojangName || item.club || 'Independent Competitor';
-                const gender = (item.gender || 'Male').toUpperCase().startsWith('F') ? 'Female' : 'Male';
-                const dob = item.dateOfBirth || item.dob || '';
-                const kukkiwonDan = item.kukkiwonDanNumber || item.kukkiwonId || '';
-                const beltRank = item.beltRank || item.rank || '1ST_DAN_BLACK';
+                const academy = (item.academyName || item.dojangName || item.club || 'Independent Competitor').toString().trim();
+                const gender = normalizeIncomingGender(item.gender);
+                const dob = (item.dateOfBirth || item.dob || '').toString().trim();
+                const kukkiwonDan = (
+                    item.kukkiwonDanNumber ||
+                    item.kukkiwonId ||
+                    item.kukkiwon_id ||
+                    item.athleteKukkiwonId ||
+                    ''
+                ).toString().trim();
+                const beltRank = (item.beltRank || item.rank || '1ST_DAN_BLACK').toString().trim();
                 const beltName = formatBeltRank(beltRank);
 
-                // Deduplicate / update existing athlete by localAthleteId or name + academy
-                const existingIdx = currentAthletes.findIndex(a => 
-                    (localId && (a.athleteId === localId || a.id === localId || a.id === `ath-${localId}`)) ||
-                    ((a.name || '').trim().toLowerCase() === fullName.toLowerCase() && 
-                     (a.dojangName || '').trim().toLowerCase() === academy.toLowerCase())
-                );
+                // Idempotent upsert matching by X-Idempotency-Key, registrationId, athleteId/id, or name + academy
+                const existingIdx = currentAthletes.findIndex(a => {
+                    if (!a) return false;
+                    if (itemIdempotencyKey && (a.idempotencyKey === itemIdempotencyKey || (Array.isArray(a.idempotencyKeys) && a.idempotencyKeys.includes(itemIdempotencyKey)))) {
+                        return true;
+                    }
+                    if (incomingRegId && (a.registrationId === incomingRegId || a.kyorixRegistrationId === incomingRegId)) {
+                        return true;
+                    }
+                    if (localId && (
+                        a.athleteId === localId ||
+                        a.localAthleteId === localId ||
+                        a.id === localId ||
+                        a.kyorixAthleteId === localId ||
+                        a.id === `ath-${localId}`
+                    )) {
+                        return true;
+                    }
+                    if (fullName && academy &&
+                        (a.name || '').trim().toLowerCase() === fullName.toLowerCase() &&
+                        (a.dojangName || a.academyName || a.club || '').trim().toLowerCase() === academy.toLowerCase()) {
+                        return true;
+                    }
+                    return false;
+                });
+
+                const existing = existingIdx >= 0 ? currentAthletes[existingIdx] : null;
+                const assignedKyorixAthleteId = (existing && (existing.kyorixAthleteId || existing.id))
+                    || (localId ? (localId.startsWith('ath-') ? localId : `ath-${localId}`) : ('ath-' + Date.now().toString(36) + '-' + Math.floor(100 + Math.random() * 900)));
+                const assignedKyorixRegId = (existing && (existing.kyorixRegistrationId || existing.registrationId))
+                    || incomingRegId
+                    || ('KKC-REG-' + (localId || Date.now().toString(36)));
+
+                const incomingPhoto = (item.photo || item.photoUrl || item.avatar || (existing && (existing.photo || existing.photoUrl)) || '').toString().trim();
+                const incomingWeightClass = (item.weightClass || item.weightCategory || item.weightDivision || (item.weightKg ? `${item.weightKg}kg` : '') || (existing && existing.weightClass) || '').toString().trim();
+                const incomingWeightKg = item.weightKg !== undefined && item.weightKg !== null && item.weightKg !== ''
+                    ? item.weightKg
+                    : (item.measuredWeight !== undefined ? item.measuredWeight : (existing ? (existing.weightKg ?? existing.measuredWeight ?? null) : null));
+                const incomingPaymentStatus = (item.paymentStatus || (existing && existing.paymentStatus) || 'Paid').toString().trim();
+                const resolvedStatus = normalizeSyncedStatus(item.status, existing && existing.status);
+
+                const idempotencyKeys = Array.from(new Set([
+                    ...(existing && Array.isArray(existing.idempotencyKeys) ? existing.idempotencyKeys : []),
+                    existing && existing.idempotencyKey,
+                    itemIdempotencyKey
+                ].filter(Boolean)));
 
                 const athleteRecord = {
-                    ...(existingIdx >= 0 ? currentAthletes[existingIdx] : {}),
-                    id: (existingIdx >= 0 ? currentAthletes[existingIdx].id : null) || (localId ? `ath-${localId}` : ('ath-' + Date.now().toString(36))),
-                    athleteId: localId || (existingIdx >= 0 ? currentAthletes[existingIdx].athleteId : ('ATH-' + Math.floor(100000 + Math.random() * 900000))),
-                    localAthleteId: localId || '',
+                    ...(existing || {}),
+                    id: assignedKyorixAthleteId,
+                    kyorixAthleteId: assignedKyorixAthleteId,
+                    athleteId: localId || (existing && existing.athleteId) || ('ATH-' + Math.floor(100000 + Math.random() * 900000)),
+                    localAthleteId: localId || (existing && existing.localAthleteId) || '',
+                    registrationId: incomingRegId || (existing && existing.registrationId) || assignedKyorixRegId,
+                    kyorixRegistrationId: assignedKyorixRegId,
+                    idempotencyKey: itemIdempotencyKey || (existing && existing.idempotencyKey) || '',
+                    idempotencyKeys,
                     name: fullName,
                     firstName: firstName || (fullName.split(' ')[0] || ''),
                     lastName: lastName || (fullName.split(' ').slice(1).join(' ') || ''),
+                    photo: incomingPhoto,
+                    photoUrl: incomingPhoto,
+                    avatar: incomingPhoto,
                     gender: gender,
                     dateOfBirth: dob,
                     dob: dob,
@@ -672,23 +782,27 @@ module.exports = async function handler(req, res) {
                     rank: beltRank,
                     kukkiwonDanNumber: kukkiwonDan,
                     kukkiwonId: kukkiwonDan,
+                    kukkiwon_id: kukkiwonDan,
+                    athleteKukkiwonId: kukkiwonDan,
                     kukkiwonNo: kukkiwonDan,
                     academyName: academy,
                     dojangName: academy,
                     club: academy,
-                    dojangId: (existingIdx >= 0 ? currentAthletes[existingIdx].dojangId : null) || 'ind-competitor',
-                    category: (existingIdx >= 0 && currentAthletes[existingIdx].category) ? currentAthletes[existingIdx].category : (item.category || deduceCategoryFromDob(dob, gender)),
-                    weightClass: (existingIdx >= 0 ? currentAthletes[existingIdx].weightClass : '') || item.weightClass || item.weightDivision || '',
-                    status: (existingIdx >= 0 && currentAthletes[existingIdx].status === 'Passed') ? 'Passed' : 'Confirmed',
-                    weighInStatus: (existingIdx >= 0 && currentAthletes[existingIdx].weighInStatus === 'Passed') ? 'Passed' : 'Pending',
-                    measuredWeight: (existingIdx >= 0 ? currentAthletes[existingIdx].measuredWeight : null) || item.measuredWeight || null,
-                    paymentStatus: 'Paid',
-                    feeStatus: 'Paid',
+                    dojangId: (existing && existing.dojangId) || 'ind-competitor',
+                    category: item.category || (existing && existing.category) || deduceCategoryFromDob(dob, gender),
+                    weightClass: incomingWeightClass,
+                    weightCategory: (item.weightCategory || incomingWeightClass || '').toString().trim(),
+                    weightKg: incomingWeightKg,
+                    status: resolvedStatus,
+                    weighInStatus: (existing && existing.weighInStatus === 'Passed') ? 'Passed' : 'Pending',
+                    measuredWeight: (existing && existing.measuredWeight) || incomingWeightKg || null,
+                    paymentStatus: incomingPaymentStatus,
+                    feeStatus: incomingPaymentStatus,
                     tournId: item.tournId || 'tourn-kukkiwon-2026',
                     tournamentId: item.tournId || 'tourn-kukkiwon-2026',
                     tournamentTitle: 'Kukkiwon Cup India Taekwondo Championship 2026',
                     registeredTournaments: Array.from(new Set([
-                        ...(existingIdx >= 0 && Array.isArray(currentAthletes[existingIdx].registeredTournaments) ? currentAthletes[existingIdx].registeredTournaments : []),
+                        ...(existing && Array.isArray(existing.registeredTournaments) ? existing.registeredTournaments : []),
                         item.tournId,
                         'tourn-kukkiwon-2026',
                         'tourn-state-2026',
@@ -712,8 +826,11 @@ module.exports = async function handler(req, res) {
 
             saveAthletesServer(currentAthletes);
 
-            return sendJson(res, 201, {
+            const primarySynced = ingestedAthletes[0] || {};
+            return sendJson(res, 200, {
                 success: true,
+                kyorixAthleteId: primarySynced.kyorixAthleteId || primarySynced.id || '',
+                kyorixRegistrationId: primarySynced.kyorixRegistrationId || primarySynced.registrationId || '',
                 message: `Successfully synced ${ingestedAthletes.length} athlete(s) ready for weigh-in and ring assignment.`,
                 count: ingestedAthletes.length,
                 athletes: ingestedAthletes,
