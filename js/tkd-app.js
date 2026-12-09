@@ -1079,6 +1079,18 @@
                 const res = await fetch('/api/athletes');
                 if (res.ok) {
                     const data = await res.json();
+                    const localClearTs = Math.max(window._localLastClearTimestamp || 0, parseInt(localStorage.getItem('tkd_last_clear_ts') || '0', 10) || 0);
+                    if (data && data.clearTimestamp && data.clearTimestamp > localClearTs) {
+                        window._localLastClearTimestamp = data.clearTimestamp;
+                        localStorage.setItem('tkd_last_clear_ts', String(data.clearTimestamp));
+                        localStorage.setItem('tkd_athletes', '[]');
+                        this.athletes = [];
+                        this.notify();
+                        return [];
+                    }
+                    if (data && data.timestamp && localClearTs && data.timestamp <= localClearTs) {
+                        return this.getAthletes();
+                    }
                     if (data && Array.isArray(data.athletes) && data.athletes.length > 0) {
                         const localList = this.getAthletes();
                         const merged = [...localList];
@@ -2029,8 +2041,9 @@
             const json = await res.json();
             if (!json || !json.success) return;
 
-            // If we pushed local changes more recently than server timestamp, skip overwrite
-            if (json.timestamp && json.timestamp <= Math.max(_lastServerSyncTimestamp, _lastPushedLocalTimestamp)) {
+            // If we pushed or cleared local changes more recently than server timestamp, skip overwrite
+            const localClearTs = Math.max(window._localLastClearTimestamp || 0, parseInt(localStorage.getItem('tkd_last_clear_ts') || '0', 10) || 0);
+            if (json.timestamp && json.timestamp <= Math.max(_lastServerSyncTimestamp, _lastPushedLocalTimestamp, localClearTs)) {
                 return;
             }
             _lastServerSyncTimestamp = json.timestamp || Date.now();
@@ -2038,13 +2051,16 @@
             let updatedAny = false;
 
             // 0. Simultaneous Global Clear Event across devices
-            if (json.clearTimestamp && json.clearTimestamp > (window._localLastClearTimestamp || 0)) {
+            if (json.clearTimestamp && json.clearTimestamp > localClearTs) {
                 window._localLastClearTimestamp = json.clearTimestamp;
+                localStorage.setItem('tkd_last_clear_ts', String(json.clearTimestamp));
                 localStorage.setItem('tkd_athletes', '[]');
                 localStorage.setItem('tkd_competitors_v3', '[]');
                 localStorage.setItem('tkd_competitors_v1', '[]');
                 localStorage.setItem('tkd_brackets_v3', '{}');
+                localStorage.setItem('tkd_draws', '{}');
                 localStorage.setItem('tkd_division_courts_v1', '{}');
+                window._weighInQueue = [];
                 if (typeof store !== 'undefined') {
                     store.athletes = [];
                     if (typeof store.notify === 'function') store.notify();
@@ -2161,11 +2177,13 @@
                 if (drawsIframe && drawsIframe.contentWindow) {
                     try { drawsIframe.contentWindow.postMessage({ type: 'TKD_RELOAD_BRACKETS', competitors: json.competitors, brackets: json.brackets, courts: json.divisionCourts, clearAll: !!(json.clearTimestamp && json.clearTimestamp >= (window._localLastClearTimestamp || 0)) }, '*'); } catch(e) {}
                 }
-                // Reactive update for Organizer Athletes view if currently active
+                // Reactive update for Organizer/Admin views if currently active
                 const mainContainer = document.getElementById('main-content');
                 const currentUser = (typeof store !== 'undefined') ? store.getCurrentUser() : null;
-                if (currentUser && currentUser.role === 'organizer' && window._currentOrgSubTab === 'athletes' && typeof renderOrganizerDashboard === 'function') {
-                    renderOrganizerDashboard(mainContainer, 'athletes', currentUser);
+                if (mainContainer && currentUser && currentUser.role === 'organizer' && (window._currentOrgSubTab === 'athletes' || window._currentOrgSubTab === 'overview') && typeof renderOrganizerDashboard === 'function') {
+                    renderOrganizerDashboard(mainContainer, window._currentOrgSubTab, currentUser);
+                } else if (mainContainer && currentUser && currentUser.role === 'admin' && (window._currentAdminSubTab === 'athletes' || window._currentAdminSubTab === 'overview') && typeof renderAdminDashboard === 'function') {
+                    renderAdminDashboard(mainContainer, window._currentAdminSubTab, currentUser);
                 }
                 // Reactive update for Jury section ONLY if currently active on screen
                 const isJuryVisible = window.location.hash === '#jury' || document.getElementById('tkd-jury-main-container');
@@ -5280,7 +5298,7 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                             </span>
                         </div>
                         <h2 class="text-xl sm:text-2xl font-black text-slate-950 uppercase tracking-tight">${tournTitle}</h2>
-                        <p class="text-xs text-slate-500 font-medium mt-0.5">Streamlined competitor intake, official Kukkiwon verification, category matching &amp; accreditation credentialing.</p>
+                        <p class="text-xs text-slate-500 font-medium mt-0.5">Streamlined competitor intake, official Kukkiwon ID check &amp; category matching.</p>
                     </div>
 
                     <!-- 2-STEP STEPPER WIDGET -->
@@ -5292,7 +5310,7 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                                 </div>
                                 <div class="text-left hidden sm:block">
                                     <div class="text-xs font-black ${currentStep === 1 ? 'text-blue-900' : 'text-slate-900'} uppercase">Competitor Details &amp; Category</div>
-                                    <div class="text-[10px] text-slate-500 font-medium">Personal, Academy, Category Code &amp; Proofs</div>
+                                    <div class="text-[10px] text-slate-500 font-medium">Personal, Academy &amp; Official Category Code</div>
                                 </div>
                             </div>
 
@@ -5303,8 +5321,8 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                                     2
                                 </div>
                                 <div class="text-left hidden sm:block">
-                                    <div class="text-xs font-black ${currentStep === 2 ? 'text-blue-900' : 'text-slate-500'} uppercase">Review &amp; Official Fee Payment</div>
-                                    <div class="text-[10px] text-slate-500 font-medium">Accreditation fee &amp; pass confirmation</div>
+                                    <div class="text-xs font-black ${currentStep === 2 ? 'text-blue-900' : 'text-slate-500'} uppercase">Review &amp; Confirm Registration</div>
+                                    <div class="text-[10px] text-slate-500 font-medium">Verify details &amp; submit competitor</div>
                                 </div>
                             </div>
                         </div>
@@ -5696,62 +5714,26 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                             </div>
                         </div>
 
-                        <!-- SECTION 4: MANDATORY DOCUMENT UPLOAD -->
-                        <div class="space-y-4 pt-4 border-t border-slate-200">
-                            <div class="flex items-center justify-between border-b border-slate-200 pb-2.5">
-                                <h3 class="text-sm font-black text-slate-950 uppercase flex items-center gap-2">
-                                    <i class="fa-solid fa-file-shield text-blue-600"></i>
-                                    <span>4. Mandatory Document Upload</span>
-                                </h3>
-                                <span class="text-[10px] font-bold text-slate-400">Section 4 of 4</span>
-                            </div>
-
-                            <!-- Government ID / Age Proof -->
-                            <div class="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5">
-                                <div class="flex items-center justify-between">
-                                    <span class="text-xs font-black uppercase text-slate-900">
-                                        Government ID / Age Proof (Aadhaar / Passport / Birth Certificate) *
-                                    </span>
-                                    <span class="text-[10px] font-black ${regData.aadharDoc ? 'text-emerald-700 bg-emerald-100 border border-emerald-300' : 'text-rose-700 bg-rose-100 border border-rose-300'} px-2 py-0.5 rounded-full" id="wiz-doc-badge">
-                                        ${regData.aadharDoc ? 'Uploaded ✓' : 'REQUIRED *'}
-                                    </span>
-                                </div>
-                                <p class="text-[11px] text-slate-500 leading-snug">
-                                    Upload Aadhaar Card, Passport, or Municipal Birth Certificate (PNG, JPG, or PDF, max 10MB) for official tournament verification.
-                                </p>
-                                <div class="flex items-center gap-3">
-                                    <input type="file" id="wiz-doc-input" class="hidden" accept="image/*,application/pdf">
-                                    <button type="button" class="clean-input text-xs py-2 px-4 hover:bg-slate-100 font-bold text-slate-800 border border-slate-300 rounded-xl flex items-center gap-1.5 cursor-pointer shadow-2xs" id="btn-wiz-pick-doc">
-                                        <i class="fa-solid fa-file-arrow-up text-emerald-600"></i>
-                                        <span>${regData.aadharDoc ? 'Change Document File' : 'Upload Government ID / Birth Cert'}</span>
-                                    </button>
-                                    <span class="text-xs text-slate-600 font-mono font-medium truncate max-w-xs" id="wiz-doc-filename">
-                                        ${regData.aadharDoc ? 'Document attached ✓' : 'No file selected'}
-                                    </span>
-                                </div>
-                            </div>
-                        </div>
-
-                        <!-- STEP 1 ACTION: PROCEED TO PAYMENT -->
+                        <!-- STEP 1 ACTION: PROCEED TO REVIEW -->
                         <div class="pt-4 border-t border-slate-200 flex justify-end">
                             <button type="button" class="clean-input bg-blue-600 hover:bg-blue-700 text-white font-black text-sm py-3 px-8 rounded-2xl shadow-md cursor-pointer flex items-center gap-2 transition" id="btn-wiz-proceed-step2">
-                                <span>Proceed to Step 2: Payment</span>
+                                <span>Proceed to Step 2: Review &amp; Confirm</span>
                                 <i class="fa-solid fa-arrow-right"></i>
                             </button>
                         </div>
                     </div>
 
                     <!-- ========================================================== -->
-                    <!-- STEP 2: REVIEW SUMMARY & OFFICIAL FEE PAYMENT              -->
+                    <!-- STEP 2: REVIEW SUMMARY & CONFIRM REGISTRATION              -->
                     <!-- ========================================================== -->
                     <div id="step-2-container" class="${currentStep === 2 ? 'space-y-6 text-left' : 'hidden'}">
                         <div class="flex items-center justify-between border-b border-slate-200 pb-3">
                             <div>
                                 <h3 class="text-base font-black text-slate-950 uppercase flex items-center gap-2">
-                                    <i class="fa-solid fa-credit-card text-blue-600"></i>
-                                    <span>Step 2 — Review &amp; Official Fee Payment</span>
+                                    <i class="fa-solid fa-circle-check text-blue-600"></i>
+                                    <span>Step 2 — Review &amp; Confirm Registration</span>
                                 </h3>
-                                <p class="text-xs text-slate-500 font-medium mt-0.5">Verify your registration details, official category code, and complete the championship entry fee.</p>
+                                <p class="text-xs text-slate-500 font-medium mt-0.5">Verify your registration details and official category code, then submit your competitor entry.</p>
                             </div>
                             <button type="button" class="clean-input text-xs font-bold text-blue-600 bg-blue-50 hover:bg-blue-100 border border-blue-200 py-1.5 px-3 rounded-xl cursor-pointer flex items-center gap-1.5" id="btn-wiz-edit-details">
                                 <i class="fa-solid fa-pen-to-square"></i>
@@ -5805,33 +5787,16 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                             </div>
                         </div>
 
-                        <!-- PAYMENT OPTIONS BOX (Direct UPI & Zero Commission) -->
-                        <div class="rounded-2xl border-2 border-emerald-500/80 bg-emerald-50/40 p-5 space-y-4">
-                            <div class="flex items-center justify-between">
-                                <div class="flex items-center gap-2.5">
-                                    <div class="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center font-bold text-lg shadow-sm">
-                                        <i class="fa-solid fa-qrcode"></i>
-                                    </div>
-                                    <div>
-                                        <h4 class="text-sm font-black text-slate-900">Official Tournament Entry Fee: ₹1,500</h4>
-                                        <span class="text-[11px] text-emerald-700 font-semibold">Instant Accreditation ID Pass Issued</span>
-                                    </div>
-                                </div>
-                                <span class="text-xs font-black px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300">
-                                    Zero Extra Platform Fee
-                                </span>
+                        <!-- CONFIRM REGISTRATION ACTION -->
+                        <div class="rounded-2xl border-2 border-blue-500/70 bg-blue-50/40 p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+                            <div>
+                                <h4 class="text-sm font-black text-slate-900">Ready to Add Competitor to Official Roster</h4>
+                                <span class="text-[11px] text-slate-600 font-medium">Athlete will be queued for Official Weigh-In &amp; Category Brackets.</span>
                             </div>
-
-                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
-                                <button type="button" class="clean-input bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs py-3 px-4 rounded-xl cursor-pointer flex items-center justify-center gap-2 shadow-sm transition" id="btn-wiz-pay-now">
-                                    <i class="fa-solid fa-bolt"></i>
-                                    <span>Pay ₹1,500 via UPI QR &amp; Generate Pass</span>
-                                </button>
-                                <button type="button" class="clean-input bg-white hover:bg-slate-100 text-slate-700 font-bold text-xs py-3 px-4 rounded-xl border border-slate-300 cursor-pointer flex items-center justify-center gap-2 shadow-2xs transition" id="btn-wiz-pay-later">
-                                    <i class="fa-solid fa-clock"></i>
-                                    <span>Pay Later / Register with Pending Fee</span>
-                                </button>
-                            </div>
+                            <button type="button" class="clean-input bg-blue-600 hover:bg-blue-700 text-white font-black text-xs py-3 px-6 rounded-xl cursor-pointer flex items-center justify-center gap-2 shadow-sm transition shrink-0" id="btn-wiz-confirm-reg">
+                                <i class="fa-solid fa-check-double"></i>
+                                <span>Confirm &amp; Register Competitor</span>
+                            </button>
                         </div>
                     </div>
                 </div>
@@ -6232,15 +6197,9 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
             renderWizard();
         });
 
-        // Step 2: Pay Now via UPI QR
-        document.getElementById('btn-wiz-pay-now')?.addEventListener('click', () => {
-            const fakeTxn = 'UPI-' + Date.now().toString().slice(-8);
-            finalizeAthleteSubmission('Paid', fakeTxn);
-        });
-
-        // Step 2: Pay Later
-        document.getElementById('btn-wiz-pay-later')?.addEventListener('click', () => {
-            finalizeAthleteSubmission('Pending', null);
+        // Step 2: Confirm registration directly
+        document.getElementById('btn-wiz-confirm-reg')?.addEventListener('click', () => {
+            finalizeAthleteSubmission('Paid', null);
         });
 
         // Initial setup
@@ -6336,7 +6295,7 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
 
         mc.innerHTML = '';
         document.body.style.overflow = '';
-        showToast(`Registration completed for ${regData.name}! Official ID Pass generated.`, 'success');
+        showToast(`Registration completed for ${regData.name}!`, 'success');
 
         if (!currentUser) {
             store.setCurrentUser({
@@ -8221,15 +8180,7 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                             return;
                         }
                         if (!athPhotoBase64) {
-                            showAthRegError('Please upload athlete photo (mandatory for official pass).', 'btn-ath-reg-pick-photo');
-                            return;
-                        }
-                        if (!athAadharBase64) {
-                            showAthRegError('Please upload Aadhaar Card document (mandatory for verification).', 'btn-ath-reg-pick-aadhar');
-                            return;
-                        }
-                        if (!athBirthCertBase64) {
-                            showAthRegError('Please upload Birth Certificate document (mandatory for verification).', 'btn-ath-reg-pick-birthcert');
+                            showAthRegError('Please upload athlete photo.', 'btn-ath-reg-pick-photo');
                             return;
                         }
                         if (!validateStrictPhone(phone)) {
@@ -8281,11 +8232,7 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                             uid: generatedAthId
                         });
                         mc.innerHTML = '';
-                        showToast(`Account & Pass created for ${name}!`, 'success');
-                        
-                        setTimeout(() => {
-                            openAthleteIdCardModal(newAth, 'State Level Open Taekwondo Championship 2026');
-                        }, 250);
+                        showToast(`Account created for ${name}!`, 'success');
 
                         window.app.navigate('dashboard');
                         if (window.app.pendingRegistration) {
@@ -8496,14 +8443,11 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                     </div>
                 </div>
 
-                <!-- Sub-Navigation Bar (Overview, Fee Ledger, My Tournaments) -->
+                <!-- Sub-Navigation Bar -->
                 <div class="tkd-dash-header">
                     <div class="tkd-dash-nav flex items-center justify-start gap-1">
-                        <button class="tkd-dash-nav-btn ${activeSubTab === 'overview' ? 'active' : ''}" data-subtab="overview">
-                            <i class="fa-solid fa-id-card"></i> Overview &amp; ID Pass
-                        </button>
-                        <button class="tkd-dash-nav-btn ${activeSubTab === 'fees' ? 'active' : ''}" data-subtab="fees">
-                            <i class="fa-solid fa-file-invoice-dollar"></i> Fee Ledger
+                        <button class="tkd-dash-nav-btn ${activeSubTab !== 'tournaments' ? 'active' : ''}" data-subtab="overview">
+                            <i class="fa-solid fa-user-ninja"></i> Overview
                         </button>
                         <button class="tkd-dash-nav-btn ${activeSubTab === 'tournaments' ? 'active' : ''}" data-subtab="tournaments">
                             <i class="fa-solid fa-trophy"></i> My Tournaments
@@ -8513,7 +8457,7 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
 
                 <!-- Dynamic Content Based on Subtab -->
                 <div id="athlete-subtab-content">
-                    ${activeSubTab === 'fees' ? `
+                    ${false && activeSubTab === 'fees' ? `
                         <div class="space-y-6 animate-fade-in w-full">
                             <!-- 4 Stat KPI Cards (Same as Admin Portal) -->
                             <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
@@ -8751,58 +8695,9 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                     ` : `
                         <!-- Overview Subtab Default -->
                         <div class="space-y-5">
-                            <!-- Official Competitor Entry Status Banner -->
-                            <div class="tkd-gold-banner w-full">
-                                <div class="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
-                                    <div>
-                                        <div class="text-xs text-blue-600 font-bold tracking-wider uppercase flex items-center gap-1.5">
-                                            <i class="fa-solid fa-trophy text-amber-500"></i> Official Competitor Entry Status
-                                        </div>
-                                        <div class="text-2xl md:text-3xl font-extrabold text-slate-900 mt-1 font-mono tracking-tight flex items-baseline gap-2">
-                                            <span>₹${feeAmount.toLocaleString('en-IN')}</span>
-                                            <span class="text-xs md:text-sm font-semibold text-slate-600">${isPaid ? 'Total Entry Fee (Paid in Full)' : 'Total Entry Fee'}</span>
-                                        </div>
-                                        <div class="text-xs text-slate-600 font-medium mt-1.5 flex items-center gap-2">
-                                            <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-100 text-slate-900 border border-[rgba(52,93,191,0.3)] font-semibold text-[11px]">
-                                                <i class="fa-solid fa-user-check text-blue-600"></i> 1 Registered Competitor
-                                            </span>
-                                            <span>•</span>
-                                            <span class="text-emerald-400 font-mono font-bold">${cleanWeight}</span>
-                                            <span>•</span>
-                                            <span class="text-slate-600">${currentAthlete.dojangName || 'Dragon Fist Taekwondo Academy'}</span>
-                                        </div>
-                                    </div>
-                                    <div class="flex items-center gap-2.5">
-                                        <button class="btn-gold-invoice" id="btn-athlete-view-inv">
-                                            <i class="fa-solid fa-receipt text-slate-600 me-1.5"></i>View Invoice
-                                        </button>
-                                        ${isPaid ? `
-                                            <button class="btn-gold-pay" id="btn-athlete-paid-receipt">
-                                                <i class="fa-solid fa-circle-check text-white me-1.5"></i>Paid • View Receipt
-                                            </button>
-                                        ` : `
-                                            <button class="tkd-btn tkd-btn-sm tkd-btn-blue font-bold shadow" id="btn-athlete-pay-gold">
-                                                <i class="fa-solid fa-shield-check me-1.5"></i>Pay Now
-                                            </button>
-                                        `}
-                                    </div>
-                                </div>
-                            </div>
-
-                            <!-- 2-Column Grid: Digital Passbook Card & Registered Championships -->
-                            <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
-                                <!-- Left: Digital Competitor ID Card -->
-                                <div class="lg:col-span-1 space-y-3">
-                                    ${renderAthleteIdCardHtml(currentAthlete, compTitle)}
-                                    <div class="flex gap-2">
-                                        <button class="tkd-btn tkd-btn-sm tkd-btn-blue w-full text-xs font-bold flex items-center justify-center gap-1.5 shadow" onclick="window.app.printAthleteCard('${currentAthlete.id || currentAthlete.athleteId}', '${compTitle}')">
-                                            <i class="fa-solid fa-print"></i> Print ID Pass
-                                        </button>
-                                    </div>
-                                </div>
-
-                                <!-- Right: Registered Championships & Arena Access -->
-                                <div class="lg:col-span-2 space-y-5">
+                            <div class="grid grid-cols-1 gap-6">
+                                <!-- Registered Championships & Arena Access -->
+                                <div class="space-y-5">
                                     <div class="bg-white p-5 rounded-xl border border-slate-200 space-y-3 shadow-sm">
                                         <div class="flex justify-between items-center">
                                             <h3 class="text-sm font-bold text-slate-900 flex items-center gap-2">
@@ -8950,12 +8845,7 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                 return renderAdminAthletesList(athletes, activeTourn, dojangs);
             case 'weighin':
                 return renderAdminWeighInDesk(athletes);
-            case 'fees':
-                return renderAdminFeesLedger(dojangs, athletes, tournaments);
-            case 'payment_settings':
-                return renderPaymentQrBankSettingsView(user);
-            case 'payments':
-                return renderAdminPaymentsVerificationView(user);
+
             case 'security':
                 return renderAdminSecurityManager();
             case 'overview':
@@ -8988,10 +8878,24 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
             container.querySelectorAll('#admin-subnav-bar .tkd-nav-btn').forEach(btn => {
                 const bId = btn.id || '';
                 const tabKey = bId.replace('btn-adm-tab-', '');
-                const isActive = (tabKey === activeSubTab) ||
-                    (tabKey === 'payment-settings' && activeSubTab === 'payment_settings');
-                btn.classList.toggle('active', isActive);
+                btn.classList.toggle('active', tabKey === activeSubTab);
             });
+            const elTourn = document.getElementById('adm-stat-tournaments');
+            const elDoj = document.getElementById('adm-stat-dojangs');
+            const elAth = document.getElementById('adm-stat-athletes');
+            const elBrk = document.getElementById('adm-stat-brackets');
+            if (elTourn) elTourn.textContent = tournaments.length;
+            if (elDoj) elDoj.textContent = dojangs.length;
+            if (elAth) elAth.textContent = athletes.length;
+            if (elBrk) elBrk.textContent = Object.keys(draws).length;
+
+            const tcTourn = document.getElementById('adm-tab-count-tournaments');
+            const tcAcad = document.getElementById('adm-tab-count-academies');
+            const tcAth = document.getElementById('adm-tab-count-athletes');
+            if (tcTourn) tcTourn.textContent = tournaments.length;
+            if (tcAcad) tcAcad.textContent = dojangs.length;
+            if (tcAth) tcAth.textContent = athletes.length;
+
             existingSubtabContainer.innerHTML = getAdminSubTabHtml(activeSubTab, activeTourn, tournaments, athletes, dojangs, user);
             return;
         }
@@ -9006,14 +8910,11 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                             <span class="text-xs text-slate-700 font-semibold">${user.organization || 'World Taekwondo State Federation'}</span>
                         </div>
                         <h1 class="text-2xl font-black text-slate-900 mt-1">Federation Master Administrator Hub</h1>
-                        <p class="text-xs text-slate-600 font-medium">State federation governance, global academies registry, master fee ledger, official scales weigh-in desk, draws &amp; security manager.</p>
+                        <p class="text-xs text-slate-600 font-medium">State federation governance, global academies registry, official scales weigh-in desk, draws &amp; security manager.</p>
                     </div>
                     <div class="flex flex-wrap gap-2">
                         <button class="tkd-btn tkd-btn-blue font-bold text-xs" id="btn-admin-create-tourn">
                             <i class="fa-solid fa-plus-circle me-1.5"></i>Create Championship
-                        </button>
-                        <button class="tkd-btn tkd-btn-outline font-bold text-xs" id="btn-admin-fees-subtab">
-                            <i class="fa-solid fa-receipt me-1.5 text-blue-600"></i>Global Ledger
                         </button>
                         <button class="tkd-btn tkd-btn-outline font-bold text-xs" id="btn-admin-weighin-subtab">
                             <i class="fa-solid fa-scale-balanced me-1.5 text-blue-600"></i>Weigh-In Desk
@@ -9055,28 +8956,28 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                             <i class="fa-solid fa-trophy"></i>
                         </div>
                         <div class="tkd-stat-label">Championships</div>
-                        <div class="tkd-stat-value">${tournaments.length}</div>
+                        <div class="tkd-stat-value" id="adm-stat-tournaments">${tournaments.length}</div>
                     </div>
                     <div class="tkd-stat-card">
                         <div class="tkd-stat-icon">
                             <i class="fa-solid fa-school"></i>
                         </div>
                         <div class="tkd-stat-label">Affiliated Academies</div>
-                        <div class="tkd-stat-value">${dojangs.length}</div>
+                        <div class="tkd-stat-value" id="adm-stat-dojangs">${dojangs.length}</div>
                     </div>
                     <div class="tkd-stat-card">
                         <div class="tkd-stat-icon">
                             <i class="fa-solid fa-user-ninja"></i>
                         </div>
                         <div class="tkd-stat-label">Registered Athletes</div>
-                        <div class="tkd-stat-value">${athletes.length}</div>
+                        <div class="tkd-stat-value" id="adm-stat-athletes">${athletes.length}</div>
                     </div>
                     <div class="tkd-stat-card">
                         <div class="tkd-stat-icon">
                             <i class="fa-solid fa-sitemap"></i>
                         </div>
                         <div class="tkd-stat-label">Active Brackets</div>
-                        <div class="tkd-stat-value">${Object.keys(draws).length}</div>
+                        <div class="tkd-stat-value" id="adm-stat-brackets">${Object.keys(draws).length}</div>
                     </div>
                 </div>
 
@@ -9086,26 +8987,16 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                         <i class="fa-solid fa-gauge text-xs"></i> Overview
                     </button>
                     <button class="tkd-nav-btn ${activeSubTab === 'tournaments' ? 'active' : ''}" id="btn-adm-tab-tournaments">
-                        <i class="fa-solid fa-trophy text-xs"></i> Championships (${tournaments.length})
+                        <i class="fa-solid fa-trophy text-xs"></i> Championships (<span id="adm-tab-count-tournaments">${tournaments.length}</span>)
                     </button>
                     <button class="tkd-nav-btn ${activeSubTab === 'academies' ? 'active' : ''}" id="btn-adm-tab-academies">
-                        <i class="fa-solid fa-school text-xs"></i> Academies (${dojangs.length})
+                        <i class="fa-solid fa-school text-xs"></i> Academies (<span id="adm-tab-count-academies">${dojangs.length}</span>)
                     </button>
                     <button class="tkd-nav-btn ${activeSubTab === 'athletes' ? 'active' : ''}" id="btn-adm-tab-athletes">
-                        <i class="fa-solid fa-user-ninja text-xs"></i> Athletes (${athletes.length})
+                        <i class="fa-solid fa-user-ninja text-xs"></i> Athletes (<span id="adm-tab-count-athletes">${athletes.length}</span>)
                     </button>
                     <button class="tkd-nav-btn ${activeSubTab === 'weighin' ? 'active' : ''}" id="btn-adm-tab-weighin">
                         <i class="fa-solid fa-scale-balanced text-xs"></i> Weigh-In Desk
-                    </button>
-                    <button class="tkd-nav-btn ${activeSubTab === 'fees' ? 'active' : ''}" id="btn-adm-tab-fees">
-                        <i class="fa-solid fa-receipt text-xs"></i> Fee Ledger &amp; Invoices
-                    </button>
-                    <button class="tkd-nav-btn ${activeSubTab === 'payment_settings' ? 'active' : ''}" id="btn-adm-tab-payment-settings">
-                        <i class="fa-solid fa-qrcode text-xs text-rose-500"></i> Payment QR &amp; Bank
-                    </button>
-                    <button class="tkd-nav-btn ${activeSubTab === 'payments' ? 'active' : ''}" id="btn-adm-tab-payments">
-                        <i class="fa-solid fa-circle-check text-xs text-emerald-600"></i> Fee Approvals
-                        <span id="admin-utr-count-pill" class="tkd-badge tkd-badge-amber text-[10px] ml-1.5 font-bold" style="display:none;">0</span>
                     </button>
                     <button class="tkd-nav-btn ${activeSubTab === 'security' ? 'active' : ''}" id="btn-adm-tab-security">
                         <i class="fa-solid fa-shield-halved text-xs"></i> Security &amp; Passwords
@@ -9137,31 +9028,7 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
             switchAdminSubTab('weighin');
             store.syncWithServer().catch(() => {});
         });
-        document.getElementById('btn-adm-tab-fees')?.addEventListener('click', () => {
-            switchAdminSubTab('fees');
-            store.syncWithServer().catch(() => {});
-        });
-        document.getElementById('btn-adm-tab-payment-settings')?.addEventListener('click', () => switchAdminSubTab('payment_settings'));
-        document.getElementById('btn-adm-tab-payments')?.addEventListener('click', () => {
-            switchAdminSubTab('payments');
-            store.syncWithServer().catch(() => {});
-        });
         document.getElementById('btn-adm-tab-security')?.addEventListener('click', () => switchAdminSubTab('security'));
-
-        // Fetch and display pending verification count in tab pill
-        fetch('/api/admin/payments?status=Pending')
-            .then(r => r.json())
-            .then(data => {
-                const pill = document.getElementById('admin-utr-count-pill');
-                if (pill && data && typeof data.pendingCount === 'number') {
-                    pill.textContent = `${data.pendingCount} Pending`;
-                    pill.style.display = data.pendingCount > 0 ? 'inline-block' : 'none';
-                    if (data.pendingCount > 0) {
-                        pill.className = 'tkd-badge tkd-badge-amber text-[10px] ml-1.5 font-bold';
-                    }
-                }
-            })
-            .catch(() => {});
 
         // Event Selector Change Listener
         document.getElementById('admin-event-selector')?.addEventListener('change', (e) => {
@@ -10821,7 +10688,7 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                         </div>
                     </div>
 
-                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
                         <div class="p-4 bg-slate-50 rounded-xl border border-slate-200">
                             <span class="text-slate-600 font-semibold block">Registered Competitors (This Event)</span>
                             <strong class="text-xl text-slate-900 font-mono font-black">${athletes.length} Competitors</strong>
@@ -10831,11 +10698,6 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                             <span class="text-slate-600 font-semibold block">Participating Academies</span>
                             <strong class="text-xl text-slate-900 font-mono font-black">${dojangs.length} Dojangs</strong>
                             <span class="text-[11px] text-emerald-600 font-bold block mt-1">Teams with active delegations</span>
-                        </div>
-                        <div class="p-4 bg-slate-50 rounded-xl border border-slate-200">
-                            <span class="text-slate-600 font-semibold block">Total Entry Revenue (This Event)</span>
-                            <strong class="text-xl text-emerald-700 font-mono font-black">₹ ${totalRevenue.toLocaleString('en-IN')}</strong>
-                            <span class="text-[11px] text-slate-500 font-bold block mt-1">Collected: ₹ ${paidRevenue.toLocaleString('en-IN')}</span>
                         </div>
                     </div>
                 </div>
@@ -10857,13 +10719,13 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
 
                     <div class="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm flex items-start gap-4">
                         <div class="w-11 h-11 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center font-bold text-lg shrink-0 border border-emerald-100">
-                            <i class="fa-solid fa-file-invoice-dollar"></i>
+                            <i class="fa-solid fa-scale-balanced"></i>
                         </div>
                         <div class="space-y-1">
-                            <strong class="text-slate-900 text-sm font-bold block">Affiliated Fee Accounts &amp; Ledger</strong>
-                            <p class="text-xs text-slate-600 font-medium">Generate team invoices, verify offline and online bank settlements, and download official receipts.</p>
-                            <button class="tkd-btn tkd-btn-xs tkd-btn-outline font-bold text-emerald-700 border-slate-200 mt-2" id="btn-overview-jump-fees">
-                                <i class="fa-solid fa-receipt me-1"></i> Open Fee Desk
+                            <strong class="text-slate-900 text-sm font-bold block">Official Weigh-In &amp; Category Desk</strong>
+                            <p class="text-xs text-slate-600 font-medium">Verify competitor scale weights, assign divisions &amp; manage draws qualification.</p>
+                            <button class="tkd-btn tkd-btn-xs tkd-btn-outline font-bold text-emerald-700 border-slate-200 mt-2" onclick="window.app.navigate('weighin')">
+                                <i class="fa-solid fa-scale-balanced me-1"></i> Open Weigh-In Desk
                             </button>
                         </div>
                     </div>
@@ -10959,27 +10821,38 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
             });
 
             // Clear All Athletes button handler
-            document.getElementById('btn-clear-all-athletes-roster')?.addEventListener('click', () => {
+            document.getElementById('btn-clear-all-athletes-roster')?.addEventListener('click', async () => {
                 if (!confirm('Are you sure you want to completely CLEAR ALL athletes from the roster and tournament draws? This will remove all competitors on ALL devices.')) return;
-                
+
+                const clearTs = Date.now();
+                window._localLastClearTimestamp = clearTs;
+                _lastPushedLocalTimestamp = clearTs;
+                _lastServerSyncTimestamp = clearTs;
+                localStorage.setItem('tkd_last_clear_ts', String(clearTs));
+
                 // 1. Reset local storage
                 localStorage.setItem('tkd_athletes', JSON.stringify([]));
                 localStorage.setItem('tkd_competitors_v3', JSON.stringify([]));
                 localStorage.setItem('tkd_competitors_v1', JSON.stringify([]));
                 localStorage.setItem('tkd_brackets_v3', JSON.stringify({}));
+                localStorage.setItem('tkd_draws', JSON.stringify({}));
                 localStorage.setItem('tkd_division_courts_v1', JSON.stringify({}));
-                
+                localStorage.setItem('tkd_upi_payments', JSON.stringify([]));
+                window._weighInQueue = [];
+
                 // 2. Reset in-memory store
                 store.athletes = [];
                 store.notify();
 
-                // 3. Delete on server (both /api/athletes and /api/live-sync)
-                fetch('/api/athletes', { method: 'DELETE' }).catch(() => {});
-                fetch('/api/live-sync', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ athletes: [], competitors: [], brackets: {}, divisionCourts: {}, clearAll: true })
-                }).catch(() => {});
+                // 3. Delete on server (await completion before re-syncing)
+                await Promise.allSettled([
+                    fetch('/api/athletes', { method: 'DELETE' }),
+                    fetch('/api/live-sync', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ athletes: [], competitors: [], brackets: {}, divisionCourts: {}, clearAll: true })
+                    })
+                ]);
 
                 // 4. Notify draws iframe
                 const drawsIframe = document.getElementById('tkd-draws-iframe');
@@ -10989,7 +10862,7 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
 
                 if (typeof showToast === 'function') showToast('All athletes and tournament draws have been cleared successfully across all devices.', 'success');
 
-                // 5. Re-render UI
+                // 5. Re-render UI (counts immediately reset to 0)
                 const mainContainer = document.getElementById('main-content');
                 const currentUser = store.getCurrentUser();
                 if (currentUser && currentUser.role === 'organizer') {
@@ -11084,7 +10957,7 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                         <h3 class="text-base font-black text-slate-900 flex items-center gap-2">
                             <i class="fa-solid fa-user-ninja text-blue-600"></i> Registered Competitors Roster (${athletes.length})
                         </h3>
-                        <p class="text-xs text-slate-600 font-medium">Athletes registered for <strong class="text-slate-800">${tournTitle}</strong> with Belt ranks, weigh-in scale checks, and printable ID accreditation cards.</p>
+                        <p class="text-xs text-slate-600 font-medium">Athletes registered for <strong class="text-slate-800">${tournTitle}</strong> with Belt ranks and weigh-in scale checks.</p>
                     </div>
                     <div class="flex flex-wrap gap-2">
                         <label class="tkd-btn tkd-btn-xs tkd-btn-outline font-bold cursor-pointer" title="Import athletes from JSON file">
@@ -11093,9 +10966,6 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                         </label>
                         <button class="tkd-btn tkd-btn-xs font-bold text-rose-600 bg-rose-50 hover:bg-rose-100 border border-rose-200 shadow-2xs" id="btn-clear-all-athletes-roster" title="Wipe entire athlete roster and draws across all devices">
                             <i class="fa-solid fa-trash-can me-1.5"></i>Clear All Athletes
-                        </button>
-                        <button class="tkd-btn tkd-btn-xs tkd-btn-blue font-bold shadow-xs" id="btn-print-all-ath-roster">
-                            <i class="fa-solid fa-id-card-clip me-1.5"></i>Print All Passes
                         </button>
                         <button class="tkd-btn tkd-btn-xs tkd-btn-outline font-bold" onclick="window.openParticipantRegistrationModal()">
                             <i class="fa-solid fa-user-plus me-1.5 text-blue-600"></i>Register Athlete
@@ -11143,7 +11013,7 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
 
                 <div class="flex justify-between items-center text-xs text-slate-600 px-1 font-semibold">
                     <span id="ath-roster-count">Total ${athletes.length} Registered Athletes</span>
-                    <span>Click 'View ID Card' for full printable accreditation pass</span>
+                    <span>Official competition roster &amp; scale readiness</span>
                 </div>
 
                 <!-- Athlete Table -->
@@ -11156,15 +11026,12 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                                 <th>Belt Rank</th>
                                 <th>Category &amp; Weight</th>
                                 <th>Weigh-In Status</th>
-                                <th>Fee Account</th>
-                                <th>Docs &amp; Verification</th>
-                                <th>Accreditation Pass</th>
                             </tr>
                         </thead>
                         <tbody>
                             ${athletes.length === 0 ? `
                                 <tr>
-                                    <td colspan="8" class="text-center py-10 text-slate-500 font-medium">
+                                    <td colspan="5" class="text-center py-10 text-slate-500 font-medium">
                                         <i class="fa-solid fa-user-ninja text-3xl mb-2 text-slate-300 block"></i>
                                         No athletes registered yet for this championship event.
                                     </td>
@@ -11243,51 +11110,6 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                                         </td>
                                         <td>
                                             ${getWeighInStatusBadge(weighStatus, measuredWeight)}
-                                        </td>
-                                        <td>
-                                            ${isPaid ? `
-                                                <span class="tkd-badge tkd-badge-green text-[10px] font-bold">
-                                                    <i class="fa-solid fa-circle-check me-1"></i>Paid
-                                                </span>
-                                                ${a.utr ? `<div class="text-[9px] text-slate-500 font-mono mt-0.5">UTR: ${a.utr}</div>` : ''}
-                                            ` : isPendingFeeApproval ? `
-                                                <span class="tkd-badge tkd-badge-amber text-[10px] font-bold">
-                                                    <i class="fa-solid fa-hourglass-half me-1 text-amber-600"></i>Approval Pending
-                                                </span>
-                                                ${a.utr ? `<div class="text-[9px] text-amber-700 font-mono mt-0.5 font-bold">UTR: ${a.utr}</div>` : ''}
-                                            ` : `
-                                                <span class="tkd-badge tkd-badge-red text-[10px] font-bold">
-                                                    <i class="fa-solid fa-clock me-1"></i>Unpaid
-                                                </span>
-                                            `}
-                                        </td>
-                                        <td>
-                                            <div class="space-y-1">
-                                                <div class="flex items-center gap-1 flex-wrap">
-                                                    <span class="inline-flex items-center gap-0.5 text-[8.5px] font-bold px-1.5 py-0.2 rounded ${a.photo ? 'bg-blue-50 text-blue-700 border border-blue-200' : 'bg-slate-100 text-slate-400'}" title="${a.photo ? 'Photo Uploaded' : 'No Photo'}">
-                                                        <i class="fa-solid fa-camera"></i> Photo
-                                                    </span>
-                                                    <span class="inline-flex items-center gap-0.5 text-[8.5px] font-bold px-1.5 py-0.2 rounded ${a.aadharDoc ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-slate-100 text-slate-400'}" title="${a.aadharDoc ? 'Aadhaar Card Uploaded' : 'Aadhaar Card Missing'}">
-                                                        <i class="fa-solid fa-id-card"></i> Aadhaar
-                                                    </span>
-                                                    <span class="inline-flex items-center gap-0.5 text-[8.5px] font-bold px-1.5 py-0.2 rounded ${a.birthCertDoc ? 'bg-amber-50 text-amber-700 border border-amber-200' : 'bg-slate-100 text-slate-400'}" title="${a.birthCertDoc ? 'Birth Certificate Uploaded' : 'Birth Certificate Missing'}">
-                                                        <i class="fa-solid fa-id-card"></i> Birth
-                                                    </span>
-                                                </div>
-                                                <div class="flex items-center gap-1.5">
-                                                    <span class="tkd-badge ${a.docStatus === 'Verified' ? 'tkd-badge-green' : (a.docStatus === 'Rejected' ? 'tkd-badge-red' : 'tkd-badge-pending')} text-[9.5px] font-black py-0.5 px-1.5">
-                                                        <i class="fa-solid ${a.docStatus === 'Verified' ? 'fa-circle-check' : (a.docStatus === 'Rejected' ? 'fa-circle-xmark' : 'fa-clock')} me-0.5"></i>${a.docStatus || 'Pending'}
-                                                    </span>
-                                                    <button class="tkd-btn tkd-btn-2xs tkd-btn-outline text-indigo-600 border-indigo-200 hover:bg-indigo-50 font-bold btn-verify-docs" data-ath-id="${a.id}" title="Inspect & Verify Competitor Documents">
-                                                        <i class="fa-solid fa-file-circle-check me-0.5"></i>Verify
-                                                    </button>
-                                                </div>
-                                            </div>
-                                        </td>
-                                        <td>
-                                            <button class="tkd-btn tkd-btn-xs tkd-btn-blue font-bold btn-roster-view-id" data-ath-id="${a.id}" title="View and Print Official Athlete Accreditation ID Card">
-                                                <i class="fa-solid fa-id-card me-1.5"></i>View ID Card
-                                            </button>
                                         </td>
                                     </tr>
                                 `;
@@ -11710,7 +11532,7 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                 <div class="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
                     <div>
                         <h3 class="text-base font-black text-slate-900">Affiliated Academies &amp; Dojangs (${dojangs.length})</h3>
-                        <p class="text-xs text-slate-600 font-medium">Click any academy to inspect full roster, coaches, registered athletes &amp; payment status.</p>
+                        <p class="text-xs text-slate-600 font-medium">Click any academy to inspect full roster, coaches &amp; registered athletes.</p>
                     </div>
                     <div>
                         <button class="tkd-btn tkd-btn-xs font-bold text-rose-600 bg-rose-50 hover:bg-rose-100 border border-rose-200 shadow-2xs" id="btn-clear-all-academies" title="Wipe all academies and dojang registrations">
@@ -11728,14 +11550,13 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                                 <th>City / State</th>
                                 <th>Code &amp; License</th>
                                 <th>Delegation</th>
-                                <th>Fee Account Status</th>
                                 <th>Details</th>
                             </tr>
                         </thead>
                         <tbody>
                             ${dojangs.length === 0 ? `
                                 <tr>
-                                    <td colspan="7" class="text-center py-12 text-slate-500 bg-slate-50/60">
+                                    <td colspan="6" class="text-center py-12 text-slate-500 bg-slate-50/60">
                                         <div class="flex flex-col items-center justify-center gap-2">
                                             <div class="w-12 h-12 rounded-full bg-blue-50 text-blue-500 flex items-center justify-center text-xl shadow-xs">
                                                 <i class="fa-solid fa-school"></i>
@@ -11776,21 +11597,7 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                                                 <span class="text-slate-600 text-[10px] block font-semibold">${dCoaches.length} Coaches</span>
                                             </div>
                                         </td>
-                                        <td>
-                                            ${isAllPaid ? `
-                                                <span class="tkd-badge tkd-badge-green text-[10px] font-bold">
-                                                    <i class="fa-solid fa-circle-check me-1"></i>Paid ₹${totalFee.toLocaleString('en-IN')}
-                                                </span>
-                                            ` : balance > 0 && paidAthletes.length > 0 ? `
-                                                <span class="tkd-badge tkd-badge-amber text-[10px] font-bold">
-                                                    <i class="fa-solid fa-clock me-1"></i>Due: ₹${balance.toLocaleString('en-IN')}
-                                                </span>
-                                            ` : `
-                                                <span class="tkd-badge tkd-badge-red text-[10px] font-bold">
-                                                    <i class="fa-solid fa-circle-exclamation me-1"></i>Unpaid ₹${totalFee.toLocaleString('en-IN')}
-                                                </span>
-                                            `}
-                                        </td>
+
                                         <td>
                                             <button class="tkd-btn tkd-btn-xs tkd-btn-outline font-bold text-blue-600 border-slate-200 hover:bg-slate-100 btn-view-academy-details" data-dojang-id="${d.id}">
                                                 <i class="fa-solid fa-eye me-1"></i>View Full
@@ -12195,52 +12002,10 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                             </div>
                         </div>
 
-                        <!-- Financial Ledger Summary -->
-                        <div class="p-4 rounded-xl bg-white border border-slate-200 space-y-3 shadow-sm">
-                            <div class="flex justify-between items-center pb-2 border-b border-slate-200">
-                                <h4 class="text-xs font-bold text-slate-900 uppercase tracking-wider flex items-center gap-1.5">
-                                    <i class="fa-solid fa-receipt text-blue-600"></i> Academy Fee Account &amp; Billing
-                                </h4>
-                                ${isAllPaid ? `
-                                    <span class="tkd-badge tkd-badge-green text-xs font-bold">Paid in Full</span>
-                                ` : balanceAmount > 0 && paidAmount > 0 ? `
-                                    <span class="tkd-badge tkd-badge-amber text-xs font-bold">Balance Due: ₹${balanceAmount.toLocaleString('en-IN')}</span>
-                                ` : `
-                                    <span class="tkd-badge tkd-badge-red text-xs font-bold">Unpaid: ₹${totalInvoiced.toLocaleString('en-IN')}</span>
-                                `}
-                            </div>
-                            <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
-                                <div class="p-2.5 bg-slate-100 rounded-lg border border-slate-200">
-                                    <span class="text-[10px] text-slate-600 uppercase font-bold block">Athletes</span>
-                                    <strong class="text-base text-slate-900 font-mono font-bold">${athletes.length}</strong>
-                                </div>
-                                <div class="p-2.5 bg-slate-100 rounded-lg border border-slate-200">
-                                    <span class="text-[10px] text-slate-600 uppercase font-bold block">Total Invoiced</span>
-                                    <strong class="text-base text-slate-900 font-mono font-bold">₹${totalInvoiced.toLocaleString('en-IN')}</strong>
-                                </div>
-                                <div class="p-2.5 bg-slate-100 rounded-lg border border-slate-200">
-                                    <span class="text-[10px] text-slate-600 uppercase font-bold block">Paid Amount</span>
-                                    <strong class="text-base text-emerald-400 font-mono font-bold">₹${paidAmount.toLocaleString('en-IN')}</strong>
-                                </div>
-                                <div class="p-2.5 bg-slate-100 rounded-lg border border-slate-200">
-                                    <span class="text-[10px] text-slate-600 uppercase font-bold block">Pending Balance</span>
-                                    <strong class="text-base ${balanceAmount > 0 ? 'text-amber-400' : 'text-slate-600'} font-mono font-bold">₹${balanceAmount.toLocaleString('en-IN')}</strong>
-                                </div>
-                            </div>
-
-                            ${balanceAmount > 0 ? `
-                                <div class="flex justify-end gap-2 pt-2">
-                                    <button class="tkd-btn tkd-btn-xs tkd-btn-blue font-bold" id="btn-settle-acad-fee" data-dojang-id="${dojang.id}">
-                                        <i class="fa-solid fa-check-double me-1"></i>Record Settlement (₹${balanceAmount.toLocaleString('en-IN')})
-                                    </button>
-                                </div>
-                            ` : ''}
-                        </div>
-
-                        <!-- Accredited Coaches Roster -->
+                        <!-- Coaches Roster -->
                         <div class="space-y-2">
                             <h4 class="text-xs font-bold text-slate-900 uppercase tracking-wider flex items-center justify-between">
-                                <span><i class="fa-solid fa-user-tie text-blue-600 me-1.5"></i>Accredited Coaching Staff (${coaches.length})</span>
+                                <span><i class="fa-solid fa-user-tie text-blue-600 me-1.5"></i>Coaching Staff (${coaches.length})</span>
                             </h4>
                             <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                                 ${coaches.map(c => `
@@ -12251,12 +12016,9 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                                             </div>
                                             <div class="overflow-hidden">
                                                 <strong class="text-slate-900 block truncate font-bold">${c.name}</strong>
-                                                <span class="text-[10px] text-blue-600 font-mono font-semibold">${c.matPassNo || 'MP-2026'} • ${c.role || 'Coach'}</span>
+                                                <span class="text-[10px] text-blue-600 font-mono font-semibold">${c.role || 'Coach'}</span>
                                             </div>
                                         </div>
-                                        <button class="tkd-btn tkd-btn-xs tkd-btn-outline shrink-0 btn-view-coach-pass text-blue-600 border-slate-200 hover:bg-slate-100 font-bold" data-coach-id="${c.id}" title="View & Print Coach ID Pass">
-                                            <i class="fa-solid fa-id-card me-1"></i> Pass
-                                        </button>
                                     </div>
                                 `).join('')}
                             </div>
@@ -12268,7 +12030,6 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                                 <h4 class="text-xs font-bold text-slate-900 uppercase tracking-wider flex items-center">
                                     <i class="fa-solid fa-users text-emerald-400 me-1.5"></i>Registered Competitor Athletes (${athletes.length})
                                 </h4>
-                                <span class="text-[11px] text-slate-600 font-medium">Click Pass icon to view/print individual ID</span>
                             </div>
                             <div class="tkd-table-container max-h-60 overflow-y-auto">
                                 <table class="tkd-table">
@@ -12277,8 +12038,6 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                                             <th>Competitor</th>
                                             <th>Division &amp; Weight</th>
                                             <th>Weigh-In</th>
-                                            <th>Fee Status</th>
-                                            <th>ID Pass</th>
                                         </tr>
                                     </thead>
                                     <tbody>
@@ -12304,16 +12063,6 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                                                         ${a.status || 'Pending'}
                                                     </span>
                                                 </td>
-                                                <td>
-                                                    <span class="tkd-badge ${a.paymentStatus === 'Paid' ? 'tkd-badge-green' : 'tkd-badge-red'} text-[10px] font-bold">
-                                                        ${a.paymentStatus === 'Paid' ? 'Paid' : 'Unpaid'}
-                                                    </span>
-                                                </td>
-                                                <td>
-                                                    <button class="tkd-btn tkd-btn-xs tkd-btn-outline btn-view-ath-card text-blue-600 border-slate-200 hover:bg-slate-100 font-bold" data-ath-id="${a.id}" title="View & Print Athlete ID Pass">
-                                                        <i class="fa-solid fa-id-card me-1"></i> ID
-                                                    </button>
-                                                </td>
                                             </tr>
                                         `).join('')}
                                     </tbody>
@@ -12322,10 +12071,7 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                         </div>
 
                         <!-- Actions Strip -->
-                        <div class="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-200">
-                            <button class="tkd-btn tkd-btn-sm tkd-btn-blue font-bold" id="btn-print-batch-acad-ids" title="Print physical accreditation ID passes for all coaches & athletes in this academy at once">
-                                <i class="fa-solid fa-id-card-clip me-1.5"></i>Print All Academy ID Cards (${athletes.length + coaches.length})
-                            </button>
+                        <div class="flex flex-wrap items-center justify-end gap-2 pt-3 border-t border-slate-200">
                             <button class="tkd-btn tkd-btn-sm tkd-btn-outline font-bold" id="btn-done-acad-details">
                                 <i class="fa-solid fa-xmark me-1.5"></i>Close
                             </button>
@@ -13884,12 +13630,7 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                 return renderAdminAthletesList(athletes, activeTourn, dojangs);
             case 'weighin':
                 return renderAdminWeighInDesk(athletes);
-            case 'fees':
-                return renderAdminFeesLedger(dojangs, athletes, tournaments);
-            case 'payment_settings':
-                return renderPaymentQrBankSettingsView(currentUser);
-            case 'fee_approvals':
-                return renderAdminPaymentsVerificationView(currentUser);
+
             case 'overview':
             default:
                 return renderAdminOverview(activeTourn, athletes, dojangs);
@@ -13923,20 +13664,24 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
             container.querySelectorAll('#org-subnav-bar .tkd-nav-btn').forEach(btn => {
                 const bId = btn.id || '';
                 const tabKey = bId.replace('btn-org-tab-', '');
-                const isActive = (tabKey === activeSubTab) ||
-                    (tabKey === 'payment-settings' && activeSubTab === 'payment_settings') ||
-                    (tabKey === 'fee-approvals' && activeSubTab === 'fee_approvals');
-                btn.classList.toggle('active', isActive);
+                btn.classList.toggle('active', tabKey === activeSubTab);
             });
 
             const elTourn = document.getElementById('org-stat-tournaments');
             const elDojangs = document.getElementById('org-stat-dojangs');
             const elAth = document.getElementById('org-stat-athletes');
-            const elColl = document.getElementById('org-stat-collected');
+            const elBrk = document.getElementById('org-stat-brackets');
             if (elTourn) elTourn.textContent = tournaments.length;
             if (elDojangs) elDojangs.textContent = dojangs.length;
             if (elAth) elAth.textContent = athletes.length;
-            if (elColl) elColl.textContent = `₹ ${collectedRevenue.toLocaleString('en-IN')}`;
+            if (elBrk) elBrk.textContent = Object.keys(draws).length;
+
+            const tcTourn = document.getElementById('org-tab-count-tournaments');
+            const tcAcad = document.getElementById('org-tab-count-academies');
+            const tcAth = document.getElementById('org-tab-count-athletes');
+            if (tcTourn) tcTourn.textContent = tournaments.length;
+            if (tcAcad) tcAcad.textContent = dojangs.length;
+            if (tcAth) tcAth.textContent = athletes.length;
 
             existingSubtabContainer.innerHTML = getOrganizerSubTabHtml(activeSubTab, activeTourn, tournaments, athletes, dojangs, currentUser);
             return;
@@ -13952,14 +13697,11 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                             <span class="text-xs text-slate-700 font-semibold">${currentUser.organization || 'Tournament Organizing Committee'}</span>
                         </div>
                         <h1 class="text-2xl font-black text-slate-900 mt-1">Organizing Committee Hub</h1>
-                        <p class="text-xs text-slate-600 font-medium">Create championships, manage participating academies, conduct knockout draws, record scores, publish official results &amp; verify athlete entry fees.</p>
+                        <p class="text-xs text-slate-600 font-medium">Create championships, manage participating academies, conduct knockout draws, operate weigh-in scales, record scores &amp; publish official results.</p>
                     </div>
                     <div class="flex flex-wrap gap-2">
                         <button class="tkd-btn tkd-btn-blue font-bold text-xs" id="btn-org-create-tourn">
                             <i class="fa-solid fa-plus-circle me-1.5"></i>Create Championship
-                        </button>
-                        <button class="tkd-btn tkd-btn-outline font-bold text-xs" id="btn-org-idcard-template-quick" title="Dedicated ID Card Template Studio">
-                            <i class="fa-solid fa-id-badge me-1.5 text-blue-600"></i>ID Card Template
                         </button>
                         <button class="tkd-btn tkd-btn-outline font-bold text-xs" id="btn-org-weighin-quick">
                             <i class="fa-solid fa-scale-balanced me-1.5 text-blue-600"></i>Weigh-In Desk
@@ -13972,9 +13714,6 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                         </button>
                         <button class="tkd-btn tkd-btn-outline font-bold text-xs" id="btn-org-results-quick">
                             <i class="fa-solid fa-medal me-1.5 text-blue-600"></i>Publish Results
-                        </button>
-                        <button class="tkd-btn tkd-btn-outline font-bold text-xs" id="btn-org-payments-quick">
-                            <i class="fa-solid fa-receipt me-1.5 text-blue-600"></i>Payments Desk
                         </button>
                     </div>
                 </div>
@@ -14025,10 +13764,10 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                     </div>
                     <div class="tkd-stat-card">
                         <div class="tkd-stat-icon">
-                            <i class="fa-solid fa-indian-rupee-sign"></i>
+                            <i class="fa-solid fa-sitemap"></i>
                         </div>
-                        <div class="tkd-stat-label">Fees Collected</div>
-                        <div class="tkd-stat-value text-emerald-700 font-bold" id="org-stat-collected">₹ ${collectedRevenue.toLocaleString('en-IN')}</div>
+                        <div class="tkd-stat-label">Active Brackets</div>
+                        <div class="tkd-stat-value text-blue-700 font-bold" id="org-stat-brackets">${Object.keys(draws).length}</div>
                     </div>
                 </div>
 
@@ -14038,26 +13777,16 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                         <i class="fa-solid fa-gauge text-xs"></i> Overview
                     </button>
                     <button class="tkd-nav-btn ${activeSubTab === 'tournaments' ? 'active' : ''}" id="btn-org-tab-tournaments">
-                        <i class="fa-solid fa-trophy text-xs"></i> Championships (${tournaments.length})
+                        <i class="fa-solid fa-trophy text-xs"></i> Championships (<span id="org-tab-count-tournaments">${tournaments.length}</span>)
                     </button>
                     <button class="tkd-nav-btn ${activeSubTab === 'academies' ? 'active' : ''}" id="btn-org-tab-academies">
-                        <i class="fa-solid fa-school text-xs"></i> Academies (${dojangs.length})
+                        <i class="fa-solid fa-school text-xs"></i> Academies (<span id="org-tab-count-academies">${dojangs.length}</span>)
                     </button>
                     <button class="tkd-nav-btn ${activeSubTab === 'athletes' ? 'active' : ''}" id="btn-org-tab-athletes">
-                        <i class="fa-solid fa-user-ninja text-xs"></i> Athletes (${athletes.length})
+                        <i class="fa-solid fa-user-ninja text-xs"></i> Athletes (<span id="org-tab-count-athletes">${athletes.length}</span>)
                     </button>
                     <button class="tkd-nav-btn ${activeSubTab === 'weighin' ? 'active' : ''}" id="btn-org-tab-weighin">
                         <i class="fa-solid fa-scale-balanced text-xs"></i> Weigh-In Desk
-                    </button>
-                    <button class="tkd-nav-btn ${activeSubTab === 'fees' ? 'active' : ''}" id="btn-org-tab-fees">
-                        <i class="fa-solid fa-receipt text-xs"></i> Fee Desk &amp; Invoices
-                    </button>
-                    <button class="tkd-nav-btn ${activeSubTab === 'payment_settings' ? 'active' : ''}" id="btn-org-tab-payment-settings">
-                        <i class="fa-solid fa-qrcode text-xs text-rose-500"></i> Payment QR &amp; Bank
-                    </button>
-                    <button class="tkd-nav-btn ${activeSubTab === 'fee_approvals' ? 'active' : ''}" id="btn-org-tab-fee-approvals">
-                        <i class="fa-solid fa-circle-check text-xs text-emerald-600"></i> Fee Approvals
-                        <span id="org-utr-count-pill" class="tkd-badge tkd-badge-amber text-[10px] ml-1.5 font-bold" style="display:none;">0</span>
                     </button>
                 </div>
 
@@ -14080,21 +13809,6 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
         document.getElementById('btn-org-tab-academies')?.addEventListener('click', () => switchOrgSubTab('academies'));
         document.getElementById('btn-org-tab-athletes')?.addEventListener('click', () => switchOrgSubTab('athletes'));
         document.getElementById('btn-org-tab-weighin')?.addEventListener('click', () => switchOrgSubTab('weighin'));
-        document.getElementById('btn-org-tab-fees')?.addEventListener('click', () => switchOrgSubTab('fees'));
-        document.getElementById('btn-org-tab-payment-settings')?.addEventListener('click', () => switchOrgSubTab('payment_settings'));
-        document.getElementById('btn-org-tab-fee-approvals')?.addEventListener('click', () => switchOrgSubTab('fee_approvals'));
-
-        // Fetch pending count for organizer pill
-        fetch('/api/admin/payments?status=Pending')
-            .then(r => r.json())
-            .then(data => {
-                const pill = document.getElementById('org-utr-count-pill');
-                if (pill && data && typeof data.pendingCount === 'number') {
-                    pill.textContent = `${data.pendingCount} Pending`;
-                    pill.style.display = data.pendingCount > 0 ? 'inline-block' : 'none';
-                }
-            })
-            .catch(() => {});
 
         // Event Selector Change Listener
         document.getElementById('org-event-selector')?.addEventListener('change', (e) => {
@@ -14487,9 +14201,6 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                         <button class="tkd-dash-nav-btn ${activeSubTab === 'teams' ? 'active' : ''}" data-subtab="teams">
                             <i class="fa-solid fa-flag"></i> Teams
                         </button>
-                        <button class="tkd-dash-nav-btn ${activeSubTab === 'fees' ? 'active' : ''}" data-subtab="fees">
-                            <i class="fa-solid fa-file-invoice-dollar"></i> Fee Ledger
-                        </button>
                         <button class="tkd-dash-nav-btn ${activeSubTab === 'coach' ? 'active' : ''}" data-subtab="coach">
                             <i class="fa-solid fa-user-tie"></i> Coach
                         </button>
@@ -14668,75 +14379,9 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
             });
         };
 
-        if (subtab === 'home') {
+        if (subtab === 'home' || subtab === 'fees' || subtab === 'ledger') {
             container.innerHTML = `
                 <div class="space-y-5 animate-fade-in w-full">
-                    <!-- Official Academy Entry Status Banner -->
-                    <div class="tkd-gold-banner w-full">
-                        <div class="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
-                            <div>
-                                <div class="text-xs text-blue-600 font-bold tracking-wider uppercase flex items-center gap-1.5">
-                                    <i class="fa-solid fa-trophy text-amber-500"></i> ${isPartialPaid ? 'Official Academy Entry Status — Balance Due' : 'Official Academy Entry Status'}
-                                </div>
-                                <div class="text-2xl md:text-3xl font-extrabold text-slate-900 mt-1 font-mono tracking-tight flex items-baseline gap-2">
-                                    ${isPartialPaid ? `
-                                        <span>₹${balanceAmount.toLocaleString('en-IN')}</span> <span class="text-xs md:text-sm font-bold text-rose-400">(Balance To Be Paid)</span>
-                                    ` : isAllPaid ? `
-                                        <span>₹${totalFee.toLocaleString('en-IN')}</span> <span class="text-xs md:text-sm font-semibold text-slate-600">Total Entry Fees (Paid in Full)</span>
-                                    ` : `
-                                        <span>₹${totalFee.toLocaleString('en-IN')}</span> <span class="text-xs md:text-sm font-semibold text-slate-600">Total Entry Fees</span>
-                                    `}
-                                </div>
-                                <div class="text-xs text-slate-600 font-medium mt-1.5 flex flex-wrap items-center gap-2">
-                                    ${isPartialPaid ? `
-                                        <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-100 text-slate-900 border border-[rgba(52,93,191,0.3)] font-semibold text-[11px]">
-                                            Total: ₹${totalFee.toLocaleString('en-IN')}
-                                        </span>
-                                        <span>•</span>
-                                        <span class="text-emerald-400 font-semibold">₹${paidAmount.toLocaleString('en-IN')} Paid</span>
-                                        <span>•</span>
-                                        <span class="text-rose-400 font-semibold">${unpaidAthletes.length} New Unpaid Competitor${unpaidAthletes.length > 1 ? 's' : ''}</span>
-                                        <span>•</span>
-                                        <span class="text-slate-600">${coaches.length} Coaches</span>
-                                    ` : isAllPaid ? `
-                                        <span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-950/40 text-emerald-400 border border-emerald-500/30 font-semibold text-[11px]">
-                                            <i class="fa-solid fa-check-double"></i> ${athletes.length} Registered Competitors (All Paid &amp; Verified)
-                                        </span>
-                                        <span>•</span>
-                                        <span class="text-slate-600">${coaches.length} Accredited Coaches</span>
-                                    ` : `
-                                        <span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-900 border border-[rgba(52,93,191,0.3)] font-semibold text-[11px]">
-                                            <i class="fa-solid fa-users text-blue-600"></i> ${athletes.length} Registered Competitors
-                                        </span>
-                                        <span>•</span>
-                                        <span class="text-slate-600">${coaches.length} Accredited Coaches</span>
-                                    `}
-                                </div>
-                            </div>
-                            <div class="flex items-center gap-2.5">
-                                <button class="btn-gold-invoice" id="btn-view-invoice">
-                                    <i class="fa-solid fa-receipt text-slate-600 me-1.5"></i>View Invoice
-                                </button>
-                                ${isAllPaid ? `
-                                    <button class="btn-gold-pay" id="btn-academy-paid-receipt">
-                                        <i class="fa-solid fa-circle-check text-white me-1.5"></i>Paid • View Receipt
-                                    </button>
-                                ` : isPartialPaid ? `
-                                    <button class="tkd-btn tkd-btn-sm bg-slate-100 text-slate-900 border border-[rgba(52,93,191,0.3)] hover:bg-slate-100/60 font-bold" id="btn-academy-paid-receipt">
-                                        <i class="fa-solid fa-receipt me-1.5 text-blue-600"></i>Paid Receipts (₹${paidAmount.toLocaleString('en-IN')})
-                                    </button>
-                                    <button class="tkd-btn tkd-btn-sm tkd-btn-blue font-bold shadow" id="btn-academy-pay-balance">
-                                        <i class="fa-solid fa-shield-check me-1.5"></i>Pay Balance ₹${balanceAmount.toLocaleString('en-IN')}
-                                    </button>
-                                ` : `
-                                    <button class="tkd-btn tkd-btn-sm tkd-btn-blue font-bold shadow" id="btn-academy-pay-now">
-                                        <i class="fa-solid fa-shield-check me-1.5"></i>Pay Now ₹${totalFee.toLocaleString('en-IN')}
-                                    </button>
-                                `}
-                            </div>
-                        </div>
-                    </div>
-
                     <!-- Quick Access Cards -->
                     <div class="grid grid-cols-1 md:grid-cols-3 gap-4 w-full">
                         <div class="tkd-event-card">
@@ -14746,7 +14391,7 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                             </div>
                             <div class="text-3xl font-black text-slate-900 font-mono">${athletes.length}</div>
                             <div class="text-xs text-slate-600 mt-2 flex justify-between items-center font-medium">
-                                <span>Paid: <strong class="text-slate-900 font-bold">${paidAthletes.length}</strong> / ${athletes.length}</span>
+                                <span>Registered Competitors</span>
                                 <button class="text-blue-600 hover:underline font-bold" onclick="document.querySelector('[data-subtab=player-list]').click()">Manage &rarr;</button>
                             </div>
                         </div>
@@ -14758,7 +14403,7 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                             </div>
                             <div class="text-3xl font-black text-slate-900 font-mono">${coaches.length}</div>
                             <div class="text-xs text-slate-600 mt-2 flex justify-between items-center font-medium">
-                                <span>Corner passes active</span>
+                                <span>Active Coaching Staff</span>
                                 <button class="text-emerald-400 hover:underline font-bold" onclick="document.querySelector('[data-subtab=coach]').click()">View &rarr;</button>
                             </div>
                         </div>
@@ -14794,8 +14439,6 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                                         <th>Category &amp; Weight</th>
                                         <th>Belt</th>
                                         <th>Weigh-In</th>
-                                        <th>Fee Status</th>
-                                        <th>Action</th>
                                     </tr>
                                 </thead>
                                 <tbody>
@@ -14815,12 +14458,6 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                                             <td class="text-xs text-slate-600 font-medium">${a.category || 'Junior'} • <span class="text-slate-900 font-semibold">${formatWeightClass(a.weightClass || '-55 kg')}</span></td>
                                             <td>${getBeltBadge(a.beltId)}</td>
                                             <td><span class="tkd-badge ${a.status === 'Passed' ? 'tkd-badge-green' : 'tkd-badge-pending'} text-[10px]">${a.status || 'Pending'}</span></td>
-                                            <td><span class="tkd-badge ${a.paymentStatus === 'Paid' ? 'tkd-badge-green' : 'tkd-badge-pending'} text-[10px] font-bold">${a.paymentStatus === 'Paid' ? 'Paid' : 'Pending'}</span></td>
-                                            <td>
-                                                <button class="tkd-btn tkd-btn-xs tkd-btn-outline text-blue-600 border-[rgba(52,93,191,0.3)] font-bold hover:bg-slate-100 btn-view-ath-card" data-id="${a.id}">
-                                                    <i class="fa-solid fa-id-card me-1"></i>Pass
-                                                </button>
-                                            </td>
                                         </tr>
                                     `).join('')}
                                 </tbody>
@@ -14874,12 +14511,9 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                             <h3 class="text-base font-black text-slate-900 flex items-center gap-2">
                                 <i class="fa-solid fa-users text-blue-600"></i> Registered Competitors (${athletes.length})
                             </h3>
-                            <p class="text-xs text-slate-600 font-medium">Athletes roster entered by <strong class="text-slate-900">${currentDojang.name}</strong>. (${paidAthletes.length} Paid • ${unpaidAthletes.length} Pending)</p>
+                            <p class="text-xs text-slate-600 font-medium">Athletes roster entered by <strong class="text-slate-900">${currentDojang.name}</strong>.</p>
                         </div>
                         <div class="flex items-center gap-2">
-                            <button class="tkd-btn tkd-btn-sm tkd-btn-outline text-xs font-bold flex items-center gap-1.5" id="btn-download-all-passes" ${athletes.length === 0 ? 'disabled' : ''}>
-                                <i class="fa-solid fa-file-arrow-down text-blue-600"></i> Download All ID Cards
-                            </button>
                             <button class="tkd-btn tkd-btn-sm tkd-btn-blue text-xs font-bold" id="btn-add-player">
                                 <i class="fa-solid fa-plus me-1.5"></i>Add Player
                             </button>
@@ -14897,8 +14531,7 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                                     <th>Belt Rank</th>
                                     <th>Category &amp; Weight Class</th>
                                     <th>Weigh-In</th>
-                                    <th>Fee Status</th>
-                                    <th>Official Pass &amp; Actions</th>
+                                    <th>Actions</th>
                                 </tr>
                             </thead>
                             <tbody>
@@ -14912,17 +14545,6 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                                                 <div>
                                                     <div class="font-bold text-slate-900 text-xs">${a.name}</div>
                                                     <div class="text-[10px] text-blue-600 font-mono font-bold">${a.athleteId || a.id}${(a.kukkiwonNo || a.kukkiwonDanNumber || a.kukkiwonId) ? ` • KKW: ${a.kukkiwonNo || a.kukkiwonDanNumber || a.kukkiwonId}` : ''}</div>
-                                                    <div class="flex items-center gap-1 mt-1 flex-wrap">
-                                                        <span class="inline-flex items-center gap-0.5 text-[8.5px] font-bold px-1.5 py-0.2 rounded ${a.aadharDoc ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-slate-100 text-slate-400'}" title="${a.aadharDoc ? 'Aadhaar Card Uploaded' : 'Aadhaar Card Missing'}">
-                                                            <i class="fa-solid fa-id-card"></i> ${a.aadharDoc ? 'Aadhaar' : 'No Aadhaar'}
-                                                        </span>
-                                                        <span class="inline-flex items-center gap-0.5 text-[8.5px] font-bold px-1.5 py-0.2 rounded ${a.birthCertDoc ? 'bg-amber-50 text-amber-700 border border-amber-200' : 'bg-slate-100 text-slate-400'}" title="${a.birthCertDoc ? 'Birth Certificate Uploaded' : 'Birth Certificate Missing'}">
-                                                            <i class="fa-solid fa-id-card"></i> ${a.birthCertDoc ? 'Birth Cert' : 'No Cert'}
-                                                        </span>
-                                                        <span class="inline-flex items-center gap-0.5 text-[8.5px] font-bold px-1.5 py-0.2 rounded ${a.docStatus === 'Verified' ? 'bg-emerald-100 text-emerald-800' : (a.docStatus === 'Rejected' ? 'bg-rose-100 text-rose-800' : 'bg-amber-100 text-amber-800')}">
-                                                            ${a.docStatus || 'Pending'}
-                                                        </span>
-                                                    </div>
                                                 </div>
                                             </div>
                                         </td>
@@ -14936,28 +14558,9 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                                         </td>
                                         <td><span class="tkd-badge ${a.status === 'Passed' ? 'tkd-badge-green' : 'tkd-badge-pending'} text-xs">${a.status || 'Pending'}</span></td>
                                         <td>
-                                            ${a.paymentStatus === 'Paid' ? `
-                                                <span class="tkd-badge tkd-badge-green text-[10px] font-bold">
-                                                    <i class="fa-solid fa-circle-check me-1"></i>Paid
-                                                </span>
-                                            ` : `
-                                                <button class="tkd-btn tkd-btn-xs tkd-btn-emerald font-bold shadow-2xs btn-pay-single-ath flex items-center gap-1" data-id="${a.id}" data-name="${a.name}" title="Pay Entry Fee for ${a.name}">
-                                                    <i class="fa-solid fa-credit-card"></i> Pay ₹1,500
-                                                </button>
-                                            `}
-                                        </td>
-                                        <td>
                                             <div class="flex items-center gap-2">
-                                                ${a.paymentStatus !== 'Paid' ? `
-                                                    <button class="tkd-btn tkd-btn-xs tkd-btn-emerald font-bold btn-pay-single-ath" data-id="${a.id}" data-name="${a.name}" title="Pay Entry Fee ₹1,500">
-                                                        <i class="fa-solid fa-credit-card me-1"></i>Pay
-                                                    </button>
-                                                ` : ''}
-                                                <button class="tkd-btn tkd-btn-xs tkd-btn-outline text-amber-600 border-amber-300 hover:bg-amber-50 font-bold btn-edit-ath" data-id="${a.id}" title="Edit Player Details & Documents">
+                                                <button class="tkd-btn tkd-btn-xs tkd-btn-outline text-amber-600 border-amber-300 hover:bg-amber-50 font-bold btn-edit-ath" data-id="${a.id}" title="Edit Player Details">
                                                     <i class="fa-solid fa-pen-to-square me-1"></i>Edit
-                                                </button>
-                                                <button class="tkd-btn tkd-btn-xs tkd-btn-outline text-blue-600 border-[rgba(52,93,191,0.3)] hover:bg-slate-100 font-bold btn-view-ath-card" data-id="${a.id}" title="View Athlete ID Pass">
-                                                    <i class="fa-solid fa-id-card me-1"></i>Pass
                                                 </button>
                                                 <button class="text-rose-400 hover:text-rose-600 text-xs btn-del-ath font-bold p-1" data-id="${a.id}" title="Remove Athlete">
                                                     <i class="fa-solid fa-trash"></i>
@@ -15058,11 +14661,10 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                             </div>
                             <span class="tkd-badge tkd-badge-blue text-xs font-bold">Affiliated WT Club</span>
                         </div>
-                        <div class="grid grid-cols-1 sm:grid-cols-4 gap-3 pt-3 border-t border-slate-200 text-xs">
+                        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-3 border-t border-slate-200 text-xs">
                             <div><span class="text-slate-600 font-semibold block">Total Athletes:</span> <strong class="text-slate-900 text-sm font-mono font-bold">${athletes.length} Fighters</strong></div>
-                            <div><span class="text-slate-600 font-semibold block">Coaching Staff:</span> <strong class="text-slate-900 text-sm font-mono font-bold">${coaches.length} Passes</strong></div>
+                            <div><span class="text-slate-600 font-semibold block">Coaching Staff:</span> <strong class="text-slate-900 text-sm font-mono font-bold">${coaches.length} Coaches</strong></div>
                             <div><span class="text-slate-600 font-semibold block">Gold Medals:</span> <strong class="text-amber-400 text-sm font-mono font-bold">${currentDojang.medals?.gold || 5} Gold</strong></div>
-                            <div><span class="text-slate-600 font-semibold block">Payment Status:</span> <strong class="${isAllPaid ? 'text-emerald-400' : 'text-amber-400'} text-sm font-bold">${isAllPaid ? 'Paid in Full' : isPartialPaid ? `Balance Due (₹${balanceAmount.toLocaleString('en-IN')})` : 'Pending'}</strong></div>
                         </div>
                     </div>
 
@@ -15156,8 +14758,6 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                                     <th>Coach ID</th>
                                     <th>Designation</th>
                                     <th>Phone / Contact</th>
-                                    <th>Accreditation Status</th>
-                                    <th>Official ID Card</th>
                                 </tr>
                             </thead>
                             <tbody>
@@ -15174,15 +14774,9 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                                                 </div>
                                             </div>
                                         </td>
-                                        <td class="font-mono text-xs text-amber-400 font-bold">${c.coachId || c.matPassNo || 'CCH-481901'}</td>
+                                        <td class="font-mono text-xs text-amber-400 font-bold">${c.coachId || 'CCH-481901'}</td>
                                         <td class="text-xs text-emerald-400 font-bold">${c.role || 'Assistant Coach'}</td>
                                         <td class="font-mono text-xs text-slate-600 font-semibold">${c.phone || '+91 98765 43210'}</td>
-                                        <td><span class="tkd-badge tkd-badge-green text-xs font-bold">${c.status || 'Approved'}</span></td>
-                                        <td>
-                                            <button class="tkd-btn tkd-btn-xs tkd-btn-outline text-blue-600 border-slate-200 hover:bg-slate-100 font-bold btn-view-coach-pass" data-id="${c.id}">
-                                                <i class="fa-solid fa-id-card me-1"></i>View Pass
-                                            </button>
-                                        </td>
                                     </tr>
                                 `).join('')}
                             </tbody>
@@ -15208,21 +14802,10 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                         <h3 class="text-base font-black text-slate-900 flex items-center gap-2">
                             <i class="fa-solid fa-toolbox text-blue-600"></i> Team Export &amp; Bracket Tools
                         </h3>
-                        <p class="text-xs text-slate-600 font-medium">Official tournament management exports, accreditation passes, and weigh-in rosters.</p>
+                        <p class="text-xs text-slate-600 font-medium">Official tournament management exports and weigh-in rosters.</p>
                     </div>
 
-                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 w-full">
-                        <div class="tkd-event-card cursor-pointer hover:border-[#345DBF] transition p-5 shadow-sm" id="card-download-all-passes">
-                            <div class="w-10 h-10 rounded-xl bg-slate-100 text-blue-600 flex items-center justify-center mb-3 border border-slate-200">
-                                <i class="fa-solid fa-id-badge text-xl"></i>
-                            </div>
-                            <h4 class="text-sm font-black text-slate-900">Download All ID Cards</h4>
-                            <p class="text-xs text-slate-600 font-medium mt-1">Export all competitor physical ID passes into a single consolidated document (PDF/Print).</p>
-                            <div class="mt-3 text-xs text-blue-600 font-bold flex items-center gap-1">
-                                Generate All Passes (${athletes.length}) &rarr;
-                            </div>
-                        </div>
-
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 w-full">
                         <div class="tkd-event-card cursor-pointer hover:border-amber-500 transition p-5 shadow-sm" id="card-print-weighin">
                             <div class="w-10 h-10 rounded-xl bg-amber-950/40 text-amber-400 flex items-center justify-center mb-3 border border-amber-500/30">
                                 <i class="fa-solid fa-print text-xl"></i>
@@ -15249,52 +14832,7 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                         </div>
                     </div>
 
-                    <!-- Full-Width Physical Pass Overview Table -->
-                    <div class="tkd-event-card p-5 space-y-3 w-full">
-                        <div class="flex justify-between items-center pb-2 border-b border-slate-200">
-                            <h4 class="text-sm font-black text-slate-900 flex items-center gap-2">
-                                <i class="fa-solid fa-id-card-clip text-amber-400"></i> Accreditation Passes Ready for Print
-                            </h4>
-                            <button class="tkd-btn tkd-btn-xs tkd-btn-blue font-bold" id="btn-batch-export-bottom" ${athletes.length === 0 ? 'disabled' : ''}>
-                                <i class="fa-solid fa-download me-1"></i>Download All Passes (${athletes.length})
-                            </button>
-                        </div>
-                        <div class="tkd-table-container">
-                            <table class="tkd-table">
-                                <thead>
-                                    <tr>
-                                        <th>Competitor</th>
-                                        <th>Athlete ID</th>
-                                        <th>Division</th>
-                                        <th>Status</th>
-                                        <th>Action</th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    ${athletes.map(a => `
-                                        <tr>
-                                            <td>
-                                                <div class="flex items-center gap-2">
-                                                    <div class="w-6 h-6 rounded bg-slate-100 border border-slate-200 overflow-hidden flex items-center justify-center shrink-0">
-                                                        ${a.photo ? `<img src="${a.photo}" class="w-full h-full object-cover">` : `<i class="fa-solid fa-user text-slate-600 text-xs"></i>`}
-                                                    </div>
-                                                    <span class="text-xs font-bold text-slate-900">${a.name}</span>
-                                                </div>
-                                            </td>
-                                            <td class="font-mono text-xs text-blue-600 font-bold">${a.athleteId || a.id}</td>
-                                            <td class="text-xs text-slate-600 font-medium">${a.category || 'Junior'} (${formatWeightClass(a.weightClass || '-55 kg')})</td>
-                                            <td><span class="tkd-badge tkd-badge-blue text-[10px] font-bold">Pass Ready</span></td>
-                                            <td>
-                                                <button class="tkd-btn tkd-btn-xs tkd-btn-outline text-blue-600 border-slate-200 hover:bg-slate-100 font-bold btn-view-ath-card" data-id="${a.id}">
-                                                    <i class="fa-solid fa-eye me-1"></i>View Pass
-                                                </button>
-                                            </td>
-                                        </tr>
-                                    `).join('')}
-                                </tbody>
-                            </table>
-                        </div>
-                    </div>
+
                 </div>
             `;
 
@@ -18534,11 +18072,18 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
             }
         }
         if (e.data.type === 'TKD_CLEAR_ALL_DATA') {
+            const clearTs = Date.now();
+            window._localLastClearTimestamp = clearTs;
+            _lastPushedLocalTimestamp = clearTs;
+            _lastServerSyncTimestamp = clearTs;
+            localStorage.setItem('tkd_last_clear_ts', String(clearTs));
             localStorage.setItem('tkd_athletes', JSON.stringify([]));
             localStorage.setItem('tkd_competitors_v3', JSON.stringify([]));
             localStorage.setItem('tkd_competitors_v1', JSON.stringify([]));
             localStorage.setItem('tkd_brackets_v3', JSON.stringify({}));
+            localStorage.setItem('tkd_draws', JSON.stringify({}));
             localStorage.setItem('tkd_division_courts_v1', JSON.stringify({}));
+            window._weighInQueue = [];
             if (typeof store !== 'undefined') {
                 store.athletes = [];
                 if (typeof store.notify === 'function') store.notify();
@@ -21145,7 +20690,7 @@ ${templateBg ? `
             } else if (this.currentView === 'categories' || this.currentView === 'category') {
                 renderCategoriesView(mainContainer);
             } else if (this.currentView === 'fee') {
-                renderFeeInvoiceView(mainContainer);
+                this.navigate('events');
             } else if (this.currentView === 'draws' || this.currentView === 'brackets') {
                 renderDrawsViewer(mainContainer);
             } else if (this.currentView === 'jury' || this.currentView === 'jury-desk' || this.currentView === 'jurydesk') {
@@ -21173,18 +20718,7 @@ ${templateBg ? `
             } else if (this.currentView === 'certificates' || this.currentView === 'live-certificates' || this.currentView === 'certificate') {
                 renderCertificatesStudio(mainContainer);
             } else if (this.currentView === 'idcards' || this.currentView === 'idcard' || this.currentView === 'idcard-template' || this.currentView === 'accreditation') {
-                if (isStaffUser) {
-                    renderIdCardsStudio(mainContainer);
-                } else {
-                    renderCustom404View(mainContainer, {
-                        title: '404 • Restricted Studio',
-                        headline: 'ID Card Studio Restricted',
-                        message: 'Accreditation card template studio is restricted to tournament organizers and master administrators.',
-                        showLoginBtn: true,
-                        returnView: 'events',
-                        returnLabel: 'Back to Tournament Home'
-                    });
-                }
+                this.navigate('events');
             } else if (this.currentView === 'athletes' || this.currentView === 'athlete' || this.currentView === 'roster') {
                 if (user && (user.role === 'admin' || user.role === 'organizer')) {
                     this.currentOrganizerSubTab = 'athletes';
@@ -21947,13 +21481,12 @@ ${templateBg ? `
                                     <th>Academy / Dojang</th>
                                     <th>Belt Rank</th>
                                     <th>Official Scale Check</th>
-                                    <th>Accreditation Pass</th>
                                 </tr>
                             </thead>
                             <tbody>
                                 ${passedAthletes.length === 0 ? `
                                     <tr>
-                                        <td colspan="7" class="py-8 text-center text-slate-400 font-medium">
+                                        <td colspan="6" class="py-8 text-center text-slate-400 font-medium">
                                             No competitors in this category have passed the scale yet. Marshals must record weight at the Weigh-In Desk.
                                         </td>
                                     </tr>
@@ -21997,11 +21530,6 @@ ${templateBg ? `
                                             <span class="tkd-badge tkd-badge-green font-bold text-xs">
                                                 <i class="fa-solid fa-check me-1"></i>Scale Passed (${a.measuredWeight || a.weight} kg)
                                             </span>
-                                        </td>
-                                        <td>
-                                            <button class="tkd-btn tkd-btn-xs tkd-btn-blue font-bold btn-cat-view-id" data-ath-id="${a.id}" title="View and Print Official Accreditation Pass">
-                                                <i class="fa-solid fa-id-card me-1.5"></i>View ID Card
-                                            </button>
                                         </td>
                                     </tr>
                                 `).join('')}
@@ -22209,7 +21737,7 @@ ${templateBg ? `
                             <span class="text-xs text-slate-600 font-semibold">Pre-Competition Mandatory Weigh-In</span>
                         </div>
                         <h1 class="text-2xl font-black text-slate-900 mt-1">Official Scales &amp; Marshals Weigh-In Desk</h1>
-                        <p class="text-xs text-slate-600">Live competitor scale check, weight limits verification, digital passbook activation, and official eligibility stamping before championship draws.</p>
+                        <p class="text-xs text-slate-600">Live competitor scale check, weight limits verification, and official eligibility stamping before championship draws.</p>
                     </div>
                     <div class="flex flex-wrap items-center gap-3">
                         <div class="flex items-center gap-1.5">
@@ -22218,9 +21746,6 @@ ${templateBg ? `
                                 ${tournaments.map(t => `<option value="${t.id}" ${activeTourn && t.id === activeTourn.id ? 'selected' : ''}>${t.title}</option>`).join('')}
                             </select>
                         </div>
-                        <button class="tkd-btn tkd-btn-sm tkd-btn-blue font-bold text-xs" onclick="window.app.printAllAthleteCards(null, '${activeTourn?.title || ''}')">
-                            <i class="fa-solid fa-id-card-clip me-1.5"></i>Print All Passes
-                        </button>
                         <button class="tkd-btn tkd-btn-sm tkd-btn-outline font-bold text-xs" onclick="window.app.printWeighInScaleSheet()">
                             <i class="fa-solid fa-print me-1.5 text-blue-600"></i>Print Scale Roster
                         </button>

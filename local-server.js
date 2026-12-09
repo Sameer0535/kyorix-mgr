@@ -1327,14 +1327,15 @@ const server = http.createServer(async (req, res) => {
                 (a.phone && a.phone.includes(q))
             );
         }
-        return sendJson(res, 200, { success: true, count: filtered.length, athletes: filtered });
+        return sendJson(res, 200, { success: true, count: filtered.length, athletes: filtered, timestamp: _localLastSyncTimestamp, clearTimestamp: _localLastClearTimestamp });
     }
 
     // 8B. DELETE /api/athletes (clear all athletes)
     if (method === 'DELETE' && pathname === '/api/athletes') {
         _localLastClearTimestamp = Date.now();
         saveAthletesServer([]);
-        return sendJson(res, 200, { success: true, count: 0, message: 'All athletes cleared successfully.', clearTimestamp: _localLastClearTimestamp });
+        _localLastSyncTimestamp = _localLastClearTimestamp;
+        return sendJson(res, 200, { success: true, count: 0, message: 'All athletes cleared successfully.', clearTimestamp: _localLastClearTimestamp, timestamp: _localLastSyncTimestamp });
     }
 
     // 9. POST /api/athletes
@@ -1351,7 +1352,8 @@ const server = http.createServer(async (req, res) => {
             if (body && body.clearAll === true) {
                 _localLastClearTimestamp = Date.now();
                 saveAthletesServer([]);
-                return sendJson(res, 200, { success: true, count: 0, message: 'All athletes cleared successfully.', clearTimestamp: _localLastClearTimestamp });
+                _localLastSyncTimestamp = _localLastClearTimestamp;
+                return sendJson(res, 200, { success: true, count: 0, message: 'All athletes cleared successfully.', clearTimestamp: _localLastClearTimestamp, timestamp: _localLastSyncTimestamp });
             }
             if (!body || !body.name) {
                 return sendJson(res, 400, { success: false, error: 'Athlete name is required.' });
