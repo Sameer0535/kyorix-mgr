@@ -417,7 +417,7 @@
         }
 
         init() {
-            const DATA_VERSION = 'v36_postgres_clean_slate';
+            const DATA_VERSION = 'v37_persistent_sync_guard';
             this._athletesRawStr = null;
             this._athletesCache = null;
             const currentVer = localStorage.getItem('tkd_data_version');
@@ -664,7 +664,7 @@
             localStorage.removeItem('tkd_results_published');
             localStorage.removeItem('tkd_user');
             try { sessionStorage.removeItem('tkd_user'); } catch(e) {}
-            localStorage.setItem('tkd_data_version', 'v36_postgres_clean_slate');
+            localStorage.setItem('tkd_data_version', 'v37_persistent_sync_guard');
             this.init();
             this.notify();
         }
@@ -1484,10 +1484,14 @@
                         return this.getAthletes();
                     }
                     if (athletesList.length > 0) {
-                        const effectiveServerClearTs = Math.max(
-                            parseInt(localStorage.getItem('tkd_server_clear_ts') || '0', 10) || 0,
-                            window._localLastClearTimestamp || 0
-                        );
+                        if (!data.clearTimestamp) {
+                            localStorage.setItem('tkd_server_clear_ts', '0');
+                            localStorage.removeItem('tkd_last_clear_ts');
+                            window._localLastClearTimestamp = 0;
+                        }
+                        const effectiveServerClearTs = data.clearTimestamp
+                            ? Math.max(parseInt(localStorage.getItem('tkd_server_clear_ts') || '0', 10) || 0, window._localLastClearTimestamp || 0)
+                            : 0;
                         const localList = JSON.parse(localStorage.getItem('tkd_athletes') || '[]');
                         const localArr = Array.isArray(localList) ? localList : [];
                         const nowMs = Date.now();
@@ -1512,9 +1516,10 @@
                                 const aId = (a.id || '').toString().trim();
                                 const aAthId = (a.athleteId || '').toString().trim();
                                 const aRegId = (a.registrationId || a.kyorixRegistrationId || '').toString().trim();
+                                if (srvRegId && aRegId && srvRegId !== aRegId) return false;
+                                if (srvRegId && aRegId && srvRegId === aRegId) return true;
                                 if (srvId && (aId === srvId || aAthId === srvId)) return true;
                                 if (srvAthId && (aId === srvAthId || aAthId === srvAthId)) return true;
-                                if (srvRegId && aRegId && srvRegId === aRegId) return true;
                                 const aName = (a.name || '').trim().toLowerCase();
                                 const aPhone = (a.phone || '').replace(/\D/g, '').slice(-10);
                                 if (srvName && aName === srvName && srvPhone && aPhone && srvPhone === aPhone) return true;
@@ -1627,7 +1632,7 @@
             const savedAdminPass = this.getAdminPasscode();
             const savedOrgPass = this.getOrganizerPasscode();
             localStorage.clear();
-            localStorage.setItem('tkd_data_version', 'v36_postgres_clean_slate');
+            localStorage.setItem('tkd_data_version', 'v37_persistent_sync_guard');
             localStorage.setItem('tkd_tournaments', JSON.stringify(SEED_TOURNAMENTS));
             localStorage.setItem('tkd_dojangs',     JSON.stringify(SEED_DOJANGS));
             localStorage.setItem('tkd_athletes',    JSON.stringify(SEED_ATHLETES));
@@ -2510,19 +2515,25 @@
         if (_isPushingLiveSync || window._clearInFlight) return;
         const reqStartedAt = Date.now();
         try {
-            const res = await fetch('/api/live-sync?t=' + reqStartedAt);
+            let localCachedCount = 0;
+            try { localCachedCount = (JSON.parse(localStorage.getItem('tkd_athletes') || '[]') || []).length; } catch(e) {}
+            const sinceParam = (localCachedCount > 0 && _lastServerSyncTimestamp > 0) ? _lastServerSyncTimestamp : 0;
+            const res = await fetch('/api/live-sync?since=' + sinceParam + '&sinceCount=' + localCachedCount + '&t=' + reqStartedAt);
             if (!res.ok) return;
             if (_isPushingLiveSync || window._clearInFlight || reqStartedAt < (window._localLastClearTimestamp || 0)) {
                 return;
             }
             const json = await res.json();
             if (!json || !json.success) return;
+            if (json.unchanged === true) return;
 
             const serverClearTs = parseInt(localStorage.getItem('tkd_server_clear_ts') || '0', 10) || 0;
             if (window._clearInFlight || reqStartedAt < (window._localLastClearTimestamp || 0)) {
                 return;
             }
-            _lastServerSyncTimestamp = Math.max(_lastServerSyncTimestamp || 0, json.timestamp || Date.now());
+            if (json.timestamp) {
+                _lastServerSyncTimestamp = Number(json.timestamp) || _lastServerSyncTimestamp || 0;
+            }
 
             let updatedAny = false;
             let didGlobalClear = false;
@@ -2537,10 +2548,14 @@
 
             // 1. Athletes Live Sync across devices (authoritative server snapshot + in-flight local adds)
             if (json.athletes && Array.isArray(json.athletes) && json.athletes.length > 0) {
-                const effectiveServerClearTs = Math.max(
-                    parseInt(localStorage.getItem('tkd_server_clear_ts') || '0', 10) || 0,
-                    window._localLastClearTimestamp || 0
-                );
+                if (!json.clearTimestamp) {
+                    localStorage.setItem('tkd_server_clear_ts', '0');
+                    localStorage.removeItem('tkd_last_clear_ts');
+                    window._localLastClearTimestamp = 0;
+                }
+                const effectiveServerClearTs = json.clearTimestamp
+                    ? Math.max(parseInt(localStorage.getItem('tkd_server_clear_ts') || '0', 10) || 0, window._localLastClearTimestamp || 0)
+                    : 0;
                 let curAthletes = [];
                 try { curAthletes = JSON.parse(localStorage.getItem('tkd_athletes') || '[]'); } catch(e) {}
                 if (!Array.isArray(curAthletes)) curAthletes = [];
@@ -2563,9 +2578,10 @@
                         const aId = (a.id || '').toString().trim();
                         const aAthId = (a.athleteId || '').toString().trim();
                         const aRegId = (a.registrationId || a.kyorixRegistrationId || '').toString().trim();
+                        if (srvRegId && aRegId && srvRegId !== aRegId) return false;
+                        if (srvRegId && aRegId && aRegId === srvRegId) return true;
                         if (srvId && (aId === srvId || aAthId === srvId)) return true;
                         if (srvAthId && (aId === srvAthId || aAthId === srvAthId)) return true;
-                        if (srvRegId && aRegId && aRegId === srvRegId) return true;
                         return false;
                     });
                     if (idx !== -1) {
@@ -2692,8 +2708,8 @@
     // VT short aliases are registered in tkdConstants.js
 
 if (typeof window !== 'undefined') {
-        // Poll every 12 seconds to prevent excessive CPU / render thrashing
-        setInterval(pollLiveMatchDataFromServer, 2500); setTimeout(pollLiveMatchDataFromServer, 200);
+        // Poll every 5 seconds using lightweight timestamp conditional /api/live-sync
+        setInterval(pollLiveMatchDataFromServer, 5000); setTimeout(pollLiveMatchDataFromServer, 200);
         window.addEventListener('focus', pollLiveMatchDataFromServer);
         document.addEventListener('visibilitychange', () => {
             if (document.visibilityState === 'visible') {
@@ -11334,15 +11350,28 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                 localStorage.setItem('tkd_upi_payments', JSON.stringify([]));
                 applyLocalClearAllState(clearTs);
 
-                // Delete on server (await completion before re-syncing)
+                // Delete on server (await completion before re-syncing, only with explicit confirmation header)
                 window._clearInFlight = true;
                 try {
                     const results = await Promise.allSettled([
-                        fetch('/api/athletes', { method: 'DELETE' }).then(r => r.ok ? r.json() : null),
+                        fetch('/api/athletes', {
+                            method: 'DELETE',
+                            headers: { 'X-Confirm-Clear-Athletes': 'true' }
+                        }).then(r => r.ok ? r.json() : null),
                         fetch('/api/live-sync', {
                             method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ athletes: [], competitors: [], brackets: {}, divisionCourts: {}, clearAll: true })
+                            headers: {
+                                'Content-Type': 'application/json',
+                                'X-Confirm-Clear-Athletes': 'true'
+                            },
+                            body: JSON.stringify({
+                                athletes: [],
+                                competitors: [],
+                                brackets: {},
+                                divisionCourts: {},
+                                clearAll: true,
+                                confirmClearAthletes: true
+                            })
                         }).then(r => r.ok ? r.json() : null)
                     ]);
                     let maxClearTs = 0;
@@ -18587,37 +18616,20 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
             }
         }
         if (e.data.type === 'TKD_CLEAR_ALL_DATA' || e.data.clearAll === true) {
-            const clearTs = Number(e.data.clearAt) || Date.now();
-            applyLocalClearAllState(clearTs);
-            window._clearInFlight = true;
-            Promise.allSettled([
-                fetch('/api/athletes', { method: 'DELETE' }).then(r => r.ok ? r.json() : null),
-                fetch('/api/live-sync', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ athletes: [], competitors: [], brackets: {}, divisionCourts: {}, clearAll: true })
-                }).then(r => r.ok ? r.json() : null)
-            ]).then((results) => {
-                let maxClearTs = 0;
-                results.forEach(r => {
-                    if (r.status === 'fulfilled' && r.value && r.value.clearTimestamp) {
-                        maxClearTs = Math.max(maxClearTs, Number(r.value.clearTimestamp) || 0);
-                    }
-                });
-                if (maxClearTs > 0) {
-                    localStorage.setItem('tkd_server_clear_ts', String(maxClearTs));
-                }
-            }).finally(() => { window._clearInFlight = false; });
-
-            if (!document.getElementById('tkd-draws-iframe')) {
-                const mainContainer = document.getElementById('main-content');
-                const currentUser = (typeof store !== 'undefined') ? store.getCurrentUser() : null;
-                if (currentUser && currentUser.role === 'organizer' && typeof renderOrganizerDashboard === 'function') {
-                    renderOrganizerDashboard(mainContainer, 'athletes', currentUser);
-                } else if (currentUser && currentUser.role === 'admin' && typeof renderAdminDashboard === 'function') {
-                    renderAdminDashboard(mainContainer, 'athletes', currentUser);
-                }
-            }
+            // Draws reset MUST only clear draws/brackets/courts — NEVER wipe synced Kukkiwon athletes
+            try {
+                localStorage.setItem('tkd_competitors_v3', '[]');
+                localStorage.setItem('tkd_competitors_v1', '[]');
+                localStorage.setItem('tkd_brackets_v3', '{}');
+                localStorage.setItem('tkd_draws', '{}');
+                localStorage.setItem('tkd_division_courts_v1', '{}');
+            } catch(err) {}
+            pushLiveMatchDataToServer({
+                competitors: [],
+                brackets: {},
+                divisionCourts: {},
+                clearAll: true
+            });
             return;
         }
         if (e.data.type === 'TKD_DRAWS_UPDATED' || e.data.type === 'TKD_COMPETITORS_UPDATED' || e.data.type === 'TKD_COURTS_UPDATED') {
@@ -18642,19 +18654,6 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                     });
                     localStorage.setItem('tkd_competitors_v3', JSON.stringify(cleanC));
                     localStorage.setItem('tkd_competitors_v1', JSON.stringify(cleanC));
-                    if (cleanC.length === 0 && Object.keys(e.data.brackets || {}).length === 0) {
-                        applyLocalClearAllState(Date.now());
-                        window._clearInFlight = true;
-                        Promise.allSettled([
-                            fetch('/api/athletes', { method: 'DELETE' }),
-                            fetch('/api/live-sync', {
-                                method: 'POST',
-                                headers: { 'Content-Type': 'application/json' },
-                                body: JSON.stringify({ athletes: [], competitors: [], brackets: {}, divisionCourts: {}, clearAll: true })
-                            })
-                        ]).finally(() => { window._clearInFlight = false; });
-                        return;
-                    }
                     pushLiveMatchDataToServer({
                         competitors: cleanC,
                         brackets: e.data.brackets,

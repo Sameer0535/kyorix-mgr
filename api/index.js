@@ -650,7 +650,14 @@ async function pgFindMatchingAthletes(rawList) {
         }
         if (item.kyorixAthleteId) idSet.add(String(item.kyorixAthleteId).trim());
         const regId = String(item.registrationId || item.kyorixRegistrationId || '').trim();
-        if (regId) regSet.add(regId);
+        if (regId) {
+            regSet.add(regId);
+            idSet.add(`ath-reg-${regId}`);
+            if (localId) {
+                const baseId = localId.startsWith('ath-') ? localId : `ath-${localId}`;
+                idSet.add(`${baseId}-${regId.slice(0, 8)}`);
+            }
+        }
         if (item.idempotencyKey) idempSet.add(String(item.idempotencyKey).trim());
         const firstName = (item.firstName || '').trim();
         const lastName = (item.lastName || '').trim();
@@ -1619,13 +1626,18 @@ module.exports = async function handler(req, res) {
                 const beltRank = (item.beltRank || item.rank || '1ST_DAN_BLACK').toString().trim();
                 const beltName = formatBeltRank(beltRank);
 
-                // Idempotent upsert matching by X-Idempotency-Key, registrationId, athleteId/id, or name + academy
+                // Idempotent upsert matching: match registrationId first; never merge distinct registrationIds even if athleteId matches
                 const existingIdx = currentAthletes.findIndex(a => {
                     if (!a) return false;
-                    if (itemIdempotencyKey && (a.idempotencyKey === itemIdempotencyKey || (Array.isArray(a.idempotencyKeys) && a.idempotencyKeys.includes(itemIdempotencyKey)))) {
+                    const existingRegId = (a.registrationId || a.kyorixRegistrationId || '').toString().trim();
+                    const existingLocalId = (a.localAthleteId || a.athleteId || '').toString().trim();
+                    const hasConflictingRegId = Boolean(incomingRegId && existingRegId && existingRegId !== incomingRegId);
+                    if (hasConflictingRegId) return false;
+
+                    if (incomingRegId && existingRegId && existingRegId === incomingRegId) {
                         return true;
                     }
-                    if (incomingRegId && (a.registrationId === incomingRegId || a.kyorixRegistrationId === incomingRegId)) {
+                    if (itemIdempotencyKey && (a.idempotencyKey === itemIdempotencyKey || (Array.isArray(a.idempotencyKeys) && a.idempotencyKeys.includes(itemIdempotencyKey)))) {
                         return true;
                     }
                     if (localId && (
@@ -1637,15 +1649,12 @@ module.exports = async function handler(req, res) {
                     )) {
                         return true;
                     }
-                    const existingRegId = (a.registrationId || a.kyorixRegistrationId || '').toString().trim();
-                    const existingLocalId = (a.localAthleteId || a.athleteId || '').toString().trim();
-                    const hasConflictingRegId = Boolean(incomingRegId && existingRegId && existingRegId !== incomingRegId);
                     const hasConflictingLocalId = Boolean(localId && existingLocalId && existingLocalId !== localId);
                     const dobA = (a.dateOfBirth || a.dob || '').toString().slice(0, 10);
                     const dobB = (dob || '').toString().slice(0, 10);
                     const dobCompatible = !dobA || !dobB || dobA === dobB;
 
-                    if (!hasConflictingRegId && !hasConflictingLocalId && dobCompatible &&
+                    if (!hasConflictingLocalId && dobCompatible &&
                         fullName && academy &&
                         (a.name || '').trim().toLowerCase() === fullName.toLowerCase() &&
                         (a.dojangName || a.academyName || a.club || '').trim().toLowerCase() === academy.toLowerCase()) {
@@ -1655,11 +1664,24 @@ module.exports = async function handler(req, res) {
                 });
 
                 const existing = existingIdx >= 0 ? currentAthletes[existingIdx] : null;
+                const candidateBaseId = localId ? (localId.startsWith('ath-') ? localId : `ath-${localId}`) : '';
+                const baseIdTakenByOtherReg = Boolean(
+                    candidateBaseId &&
+                    incomingRegId &&
+                    currentAthletes.some(a =>
+                        a &&
+                        a.id === candidateBaseId &&
+                        (a.registrationId || a.kyorixRegistrationId || '').toString().trim() &&
+                        (a.registrationId || a.kyorixRegistrationId || '').toString().trim() !== incomingRegId
+                    )
+                );
                 const uniqueFallbackId = incomingRegId
                     ? `ath-reg-${incomingRegId}`
                     : ('ath-' + Date.now().toString(36) + '-' + Math.floor(100 + Math.random() * 900));
                 const assignedKyorixAthleteId = (existing && (existing.kyorixAthleteId || existing.id))
-                    || (localId ? (localId.startsWith('ath-') ? localId : `ath-${localId}`) : uniqueFallbackId);
+                    || (candidateBaseId
+                        ? (baseIdTakenByOtherReg ? `${candidateBaseId}-${incomingRegId.slice(0, 8)}` : candidateBaseId)
+                        : uniqueFallbackId);
                 const assignedKyorixRegId = (existing && (existing.kyorixRegistrationId || existing.registrationId))
                     || incomingRegId
                     || ('KKC-REG-' + (localId || Date.now().toString(36)));
@@ -2352,8 +2374,16 @@ module.exports = async function handler(req, res) {
         return sendJson(res, 200, { success: true, count: filtered.length, athletes: filtered, timestamp: _lastSyncTimestamp, clearTimestamp: _lastClearTimestamp });
     }
 
-    // 8B. DELETE /api/athletes (clear all athletes)
+    // 8B. DELETE /api/athletes (clear all athletes - ONLY when explicitly confirmed)
     if (method === 'DELETE' && pathname === '/api/athletes') {
+        const confirmHeader = String(req.headers['x-confirm-clear-athletes'] || '').toLowerCase() === 'true';
+        if (!confirmHeader) {
+            return sendJson(res, 400, {
+                success: false,
+                ignored: true,
+                error: 'Blocked unconfirmed DELETE /api/athletes. Explicit confirmation required.'
+            });
+        }
         await replaceAllAthletesAsync([]);
         return sendJson(res, 200, { success: true, count: 0, message: 'All athletes cleared successfully.', clearTimestamp: _lastClearTimestamp, timestamp: _lastSyncTimestamp });
     }
@@ -2362,11 +2392,32 @@ module.exports = async function handler(req, res) {
     if (method === 'POST' && pathname === '/api/athletes') {
         try {
             const body = await parseJsonBody(req);
+            const confirmHeader = String(req.headers['x-confirm-clear-athletes'] || '').toLowerCase() === 'true';
             if (Array.isArray(body)) {
+                if (body.length === 0) {
+                    if (!confirmHeader) {
+                        return sendJson(res, 400, { success: false, ignored: true, error: 'Refused empty array overwrite without confirmation.' });
+                    }
+                    await replaceAllAthletesAsync([]);
+                    return sendJson(res, 200, { success: true, count: 0, athletes: [], clearTimestamp: _lastClearTimestamp, timestamp: _lastSyncTimestamp });
+                }
+                if (isPgEnabled() && !confirmHeader) {
+                    // Upsert batch non-destructively instead of wiping synced Kukkiwon athletes
+                    const normalizedBatch = body.filter(x => x && typeof x === 'object' && (x.id || x.athleteId || x.name)).map(x => ({
+                        ...x,
+                        id: x.id || x.kyorixAthleteId || x.athleteId || ('ath-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 6)),
+                        updatedAt: x.updatedAt || new Date().toISOString()
+                    }));
+                    await upsertAthleteBlobsAsync(normalizedBatch);
+                    return sendJson(res, 200, { success: true, count: normalizedBatch.length, athletes: normalizedBatch, clearTimestamp: 0, timestamp: _lastSyncTimestamp });
+                }
                 await replaceAllAthletesAsync(body);
                 return sendJson(res, 200, { success: true, count: body.length, athletes: body, clearTimestamp: _lastClearTimestamp, timestamp: _lastSyncTimestamp });
             }
             if (body && body.clearAll === true) {
+                if (!confirmHeader && body.confirmClearAthletes !== true) {
+                    return sendJson(res, 400, { success: false, ignored: true, error: 'Blocked unconfirmed clearAll on /api/athletes.' });
+                }
                 await replaceAllAthletesAsync([]);
                 return sendJson(res, 200, { success: true, count: 0, message: 'All athletes cleared successfully.', clearTimestamp: _lastClearTimestamp, timestamp: _lastSyncTimestamp });
             }
@@ -2519,19 +2570,64 @@ module.exports = async function handler(req, res) {
 
     // 17. GET /api/live-sync
     if (method === 'GET' && pathname === '/api/live-sync') {
+        const sinceTs = parseInt(String(parsedUrl.query?.since || '0'), 10) || 0;
+        const sinceCount = parseInt(String(parsedUrl.query?.sinceCount || '-1'), 10);
+        if (isPgEnabled() && sinceTs > 0 && sinceCount >= 0) {
+            try {
+                await ensurePgInitialized();
+                const pool = getPgPool();
+                const { rows } = await pool.query(`
+                    SELECT
+                        (SELECT COUNT(*)::int FROM kyorix_athletes) AS ath_cnt,
+                        (SELECT COALESCE(MAX(updated_ms), 0)::bigint FROM kyorix_athletes) AS ath_max,
+                        (SELECT COALESCE(MAX(updated_ms), 0)::bigint FROM kyorix_kv) AS kv_max,
+                        (SELECT data FROM kyorix_kv WHERE key = 'clear_state' LIMIT 1) AS clr
+                `);
+                const r = rows && rows[0];
+                const athCnt = Number(r?.ath_cnt || 0);
+                const athMax = Number(r?.ath_max || 0);
+                const kvMax = Number(r?.kv_max || 0);
+                const maxUpdated = Math.max(athMax, kvMax);
+                const clrTs = Number(r?.clr?.clearTimestamp || 0);
+                if (maxUpdated > 0 && maxUpdated <= sinceTs && athCnt === sinceCount && clrTs <= sinceTs) {
+                    return sendJson(res, 200, {
+                        success: true,
+                        unchanged: true,
+                        athleteCount: athCnt,
+                        timestamp: maxUpdated,
+                        clearTimestamp: clrTs
+                    });
+                }
+            } catch (e) {}
+        }
         const [brackets, competitors, divisionCourts, athletes] = await Promise.all([
             getBracketsServerAsync(),
             getCompetitorsServerAsync(),
             getCourtsServerAsync(),
             getAthletesServerAsync()
         ]);
+        let latestTs = _lastSyncTimestamp;
+        if (isPgEnabled()) {
+            try {
+                const pool = getPgPool();
+                const { rows } = await pool.query(`
+                    SELECT GREATEST(
+                        (SELECT COALESCE(MAX(updated_ms), 0)::bigint FROM kyorix_athletes),
+                        (SELECT COALESCE(MAX(updated_ms), 0)::bigint FROM kyorix_kv)
+                    ) AS max_ms
+                `);
+                const pgMax = Number(rows?.[0]?.max_ms || 0);
+                if (pgMax > 0) latestTs = pgMax;
+            } catch (e) {}
+        }
         return sendJson(res, 200, {
             success: true,
             brackets,
             competitors,
             divisionCourts,
             athletes,
-            timestamp: _lastSyncTimestamp,
+            athleteCount: athletes.length,
+            timestamp: latestTs,
             clearTimestamp: _lastClearTimestamp
         });
     }
@@ -2540,20 +2636,37 @@ module.exports = async function handler(req, res) {
     if (method === 'POST' && pathname === '/api/live-sync') {
         try {
             const body = await parseJsonBody(req);
+            const confirmHeader = String(req.headers['x-confirm-clear-athletes'] || '').toLowerCase() === 'true';
+            const isConfirmAthleteClear = confirmHeader && body && body.confirmClearAthletes === true;
             const isClearAll = !!(body && body.clearAll === true);
             if (isClearAll) {
-                await Promise.all([
+                const clearOps = [
                     saveBracketsServerAsync({}, true),
                     saveCompetitorsServerAsync([], true),
-                    saveCourtsServerAsync({}, true),
-                    replaceAllAthletesAsync([])
-                ]);
+                    saveCourtsServerAsync({}, true)
+                ];
+                // Only wipe synced athletes if explicitly confirmed by the Clear All Athletes button
+                if (isConfirmAthleteClear) {
+                    clearOps.push(replaceAllAthletesAsync([]));
+                }
+                await Promise.all(clearOps);
             } else {
                 const ops = [];
                 if (body.brackets) ops.push(saveBracketsServerAsync(body.brackets, false));
                 if (body.competitors) ops.push(saveCompetitorsServerAsync(body.competitors, false));
                 if (body.divisionCourts) ops.push(saveCourtsServerAsync(body.divisionCourts, false));
-                if (body.athletes) ops.push(replaceAllAthletesAsync(body.athletes));
+                if (Array.isArray(body.athletes) && body.athletes.length > 0) {
+                    if (isPgEnabled() && !isConfirmAthleteClear) {
+                        const normalizedBatch = body.athletes.filter(x => x && typeof x === 'object' && (x.id || x.athleteId || x.name)).map(x => ({
+                            ...x,
+                            id: x.id || x.kyorixAthleteId || x.athleteId || ('ath-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 6)),
+                            updatedAt: x.updatedAt || new Date().toISOString()
+                        }));
+                        ops.push(upsertAthleteBlobsAsync(normalizedBatch));
+                    } else if (isConfirmAthleteClear) {
+                        ops.push(replaceAllAthletesAsync(body.athletes));
+                    }
+                }
                 await Promise.all(ops);
             }
             const [brackets, competitors, divisionCourts, athletes] = await Promise.all([
