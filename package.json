@@ -16,6 +16,7 @@
   "author": "Kyorix Sports Federation",
   "license": "ISC",
   "dependencies": {
-    "@vercel/blob": "^2.9.0"
+    "@vercel/blob": "^2.9.0",
+    "pg": "^8.23.1"
   }
 }

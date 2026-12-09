@@ -417,7 +417,9 @@
         }
 
         init() {
-            const DATA_VERSION = 'v35_complete_clean_slate_zero_data';
+            const DATA_VERSION = 'v36_postgres_clean_slate';
+            this._athletesRawStr = null;
+            this._athletesCache = null;
             const currentVer = localStorage.getItem('tkd_data_version');
             if (currentVer !== DATA_VERSION) {
                 // Safeguard active user session (strictly per-tab in sessionStorage), passwords, payments, templates and settings
@@ -437,10 +439,14 @@
                 // Reset data version and clean slate for athletes, academies & draws
                 localStorage.removeItem('tkd_user');
                 localStorage.removeItem('tkd_active_view');
+                localStorage.removeItem('tkd_server_clear_ts');
+                localStorage.removeItem('tkd_last_clear_ts');
+                window._localLastClearTimestamp = 0;
                 localStorage.setItem('tkd_athletes', JSON.stringify([]));
                 localStorage.setItem('tkd_competitors_v3', JSON.stringify([]));
                 localStorage.setItem('tkd_competitors_v1', JSON.stringify([]));
                 localStorage.setItem('tkd_brackets_v3', JSON.stringify({}));
+                localStorage.setItem('tkd_draws', JSON.stringify({}));
                 localStorage.setItem('tkd_division_courts_v1', JSON.stringify({}));
                 localStorage.setItem('tkd_dojangs', JSON.stringify([]));
                 localStorage.setItem('tkd_coaches', JSON.stringify([]));
@@ -643,7 +649,7 @@
             localStorage.removeItem('tkd_results_published');
             localStorage.removeItem('tkd_user');
             try { sessionStorage.removeItem('tkd_user'); } catch(e) {}
-            localStorage.setItem('tkd_data_version', 'v17_persistent_draws_jury');
+            localStorage.setItem('tkd_data_version', 'v36_postgres_clean_slate');
             this.init();
             this.notify();
         }
@@ -897,35 +903,39 @@
         getAthletesForTournament(tournId) {
             const all = this.getAthletes();
             if (!tournId || tournId === 'all') return all;
+            const activeTournObj = this.getTournament(tournId);
+            const activeTournTitle = (activeTournObj && activeTournObj.title ? activeTournObj.title : '').toLowerCase();
+            const isKukkiwonTourn = (
+                tournId === 'tourn-kukkiwon-2026' ||
+                tournId === 'tourn-state-2026' ||
+                tournId === 'tourn-1' ||
+                activeTournTitle.includes('kukkiwon')
+            );
             return all.filter(a => {
-                // If synced from Kukkiwon Cup or associated with Kukkiwon 2026, always match for Kukkiwon tournaments
-                if (a.syncedFrom === 'kukkiwon-cup-championship' || a.syncedFrom === 'kukkiwon') {
-                    if (tournId === 'tourn-kukkiwon-2026' || tournId === 'tourn-state-2026' || tournId === 'tourn-1') {
+                if (!a) return false;
+                if (Array.isArray(a.registeredTournaments) && a.registeredTournaments.length > 0) {
+                    if (a.registeredTournaments.includes(tournId) || a.registeredTournaments.includes('all')) {
+                        return true;
+                    }
+                    if (isKukkiwonTourn && (
+                        a.registeredTournaments.includes('tourn-kukkiwon-2026') ||
+                        a.registeredTournaments.includes('tourn-state-2026') ||
+                        a.registeredTournaments.includes('tourn-1')
+                    )) {
                         return true;
                     }
                 }
-                if (a.dojangId === 'ind-competitor' || a.isIndividual || a.dojangName === 'Individual Competitor') {
-                    if (Array.isArray(a.registeredTournaments) && a.registeredTournaments.length > 0) {
-                        return a.registeredTournaments.includes(tournId) || a.registeredTournaments.includes('tourn-kukkiwon-2026') || a.registeredTournaments.includes('tourn-state-2026') || a.tournId === tournId || a.tournId === 'tourn-kukkiwon-2026' || a.tournId === 'tourn-state-2026';
-                    }
+                if ((a.syncedFrom === 'kukkiwon-cup-championship' || a.syncedFrom === 'kukkiwon') && isKukkiwonTourn) {
                     return true;
                 }
-                if (Array.isArray(a.registeredTournaments) && a.registeredTournaments.length > 0) {
-                    if (a.registeredTournaments.includes(tournId)) return true;
-                    if ((tournId === 'tourn-kukkiwon-2026' || tournId === 'tourn-state-2026' || tournId === 'tourn-1') &&
-                        (a.registeredTournaments.includes('tourn-kukkiwon-2026') || a.registeredTournaments.includes('tourn-state-2026') || a.registeredTournaments.includes('tourn-1') || a.registeredTournaments.includes('all'))) {
-                        return true;
-                    }
-                }
                 if (a.tournId) {
-                    if (a.tournId === tournId) return true;
-                    if ((tournId === 'tourn-kukkiwon-2026' || tournId === 'tourn-state-2026' || tournId === 'tourn-1') &&
-                        (a.tournId === 'tourn-kukkiwon-2026' || a.tournId === 'tourn-state-2026' || a.tournId === 'tourn-1')) {
+                    if (a.tournId === tournId || a.tournId === 'all') return true;
+                    if (isKukkiwonTourn && (a.tournId === 'tourn-kukkiwon-2026' || a.tournId === 'tourn-state-2026' || a.tournId === 'tourn-1')) {
                         return true;
                     }
                 }
-                // If athlete is unattached or has no specific tournament restricted, include in active tournament
-                if (!a.registeredTournaments || a.registeredTournaments.length === 0) {
+                // Unattached fallback (not restricted to any specific tournament)
+                if ((!a.registeredTournaments || a.registeredTournaments.length === 0) && !a.tournId) {
                     return true;
                 }
                 return false;
@@ -1046,37 +1056,51 @@
         }
 
         getAthletes() {
-            const list = JSON.parse(localStorage.getItem('tkd_athletes')) || [];
+            const rawStr = localStorage.getItem('tkd_athletes') || '[]';
+            if (this._athletesRawStr === rawStr && Array.isArray(this._athletesCache)) {
+                return [...this._athletesCache];
+            }
+            const list = JSON.parse(rawStr) || [];
             const seen = new Set();
             const unique = [];
             let hasDups = false;
             list.forEach(a => {
                 if (!a) return;
-                // Auto-sanitize athlete name vs academy if merged
-                if (a.name) {
+                // Auto-sanitize legacy "Academy (Name)" format only on non-synced manual entries without a real club
+                if (a.name && !a.syncedFrom && (!a.dojangName || a.dojangName === 'Individual Competitor')) {
                     const m = a.name.match(/^(.+?)\s*\(([^)]+)\)$/);
                     if (m) {
-                        if (!a.dojangName || a.dojangName === 'Individual Competitor') {
-                            a.dojangName = m[1].trim();
-                        }
+                        a.dojangName = m[1].trim();
                         a.name = m[2].trim();
                         hasDups = true;
                     }
                 }
+                const uidKey = (a.registrationId || a.kyorixRegistrationId || a.id || a.athleteId || '').toString().trim();
                 const nameKey = (a.name || '').trim().toLowerCase();
+                const discKey = (a.discipline || '').trim().toLowerCase();
+                const dojangKey = (a.dojangName || a.academyName || '').trim().toLowerCase();
                 const tournId = (a.registeredTournaments && a.registeredTournaments[0]) || 'tourn-state-2026';
-                const dedupeKey = `${nameKey}___${a.gender || ''}___${tournId}`;
-                if (nameKey && seen.has(dedupeKey)) {
+                const dedupeKey = uidKey
+                    ? `id:${uidKey}___${discKey}`
+                    : `${nameKey}___${a.gender || ''}___${dojangKey}___${discKey}___${tournId}`;
+                if ((uidKey || nameKey) && seen.has(dedupeKey)) {
                     hasDups = true;
-                    return; // drop duplicate athlete record
+                    return; // drop exact duplicate record
                 }
-                if (nameKey) seen.add(dedupeKey);
+                if (uidKey || nameKey) seen.add(dedupeKey);
                 unique.push(a);
             });
+            let nextRawStr = rawStr;
             if (hasDups) {
-                try { localStorage.setItem('tkd_athletes', JSON.stringify(unique)); } catch (e) {}
+                try {
+                    nextRawStr = JSON.stringify(unique);
+                    localStorage.setItem('tkd_athletes', nextRawStr);
+                } catch (e) {}
             }
-            return unique.map(a => normalizeAthleteRecord(a));
+            const normalized = unique.map(a => normalizeAthleteRecord(a));
+            this._athletesRawStr = nextRawStr;
+            this._athletesCache = normalized;
+            return normalized;
         }
         getAthlete(id) { return this.getAthletes().find(a => a.id === id || a.athleteId === id) || null; }
 
@@ -1153,9 +1177,12 @@
                 tournId: tournId,
                 registeredTournaments: aData.registeredTournaments || [tournId],
                 stats: { matches: 0, wins: 0, ko: 0, ranking: 'Competitor' },
+                _localPendingSaveUntil: Date.now() + 30000,
                 ...aData
             };
             list.push(newA);
+            this._athletesRawStr = null;
+            this._athletesCache = null;
             localStorage.setItem('tkd_athletes', JSON.stringify(list));
             this.notify();
             try {
@@ -1438,8 +1465,10 @@
                     if (athletesList.length > 0) {
                         const effectiveServerClearTs = parseInt(localStorage.getItem('tkd_server_clear_ts') || '0', 10) || 0;
                         const localList = JSON.parse(localStorage.getItem('tkd_athletes') || '[]');
-                        const merged = Array.isArray(localList) ? [...localList] : [];
-                        let changed = false;
+                        const localArr = Array.isArray(localList) ? localList : [];
+                        const nowMs = Date.now();
+                        const nextList = [];
+                        const matchedLocalIndices = new Set();
 
                         athletesList.forEach(rawSrvAth => {
                             if (!rawSrvAth) return;
@@ -1454,8 +1483,8 @@
                             const srvName = (srvAth.name || '').trim().toLowerCase();
                             const srvPhone = (srvAth.phone || '').replace(/\D/g, '').slice(-10);
 
-                            const existingIdx = merged.findIndex(a => {
-                                if (!a) return false;
+                            const existingIdx = localArr.findIndex((a, idx) => {
+                                if (!a || matchedLocalIndices.has(idx)) return false;
                                 const aId = (a.id || '').toString().trim();
                                 const aAthId = (a.athleteId || '').toString().trim();
                                 const aRegId = (a.registrationId || a.kyorixRegistrationId || '').toString().trim();
@@ -1469,19 +1498,29 @@
                             });
 
                             if (existingIdx !== -1) {
-                                const mergedItem = normalizeAthleteRecord({ ...merged[existingIdx], ...srvAth });
-                                if (JSON.stringify(merged[existingIdx]) !== JSON.stringify(mergedItem)) {
-                                    merged[existingIdx] = mergedItem;
-                                    changed = true;
-                                }
+                                matchedLocalIndices.add(existingIdx);
+                                const mergedItem = normalizeAthleteRecord({ ...localArr[existingIdx], ...srvAth });
+                                delete mergedItem._localPendingSaveUntil;
+                                nextList.push(mergedItem);
                             } else {
-                                merged.unshift(srvAth);
-                                changed = true;
+                                nextList.push(srvAth);
                             }
                         });
 
-                        if (changed) {
-                            localStorage.setItem('tkd_athletes', JSON.stringify(merged));
+                        // Keep only freshly created local athletes still mid-save; prune stale/old cached records
+                        localArr.forEach((locAth, idx) => {
+                            if (!locAth || matchedLocalIndices.has(idx)) return;
+                            if (locAth._localPendingSaveUntil && locAth._localPendingSaveUntil > nowMs) {
+                                nextList.unshift(locAth);
+                            }
+                        });
+
+                        const nextSerialized = JSON.stringify(nextList);
+                        const prevSerialized = localStorage.getItem('tkd_athletes') || '[]';
+                        if (prevSerialized !== nextSerialized) {
+                            this._athletesRawStr = null;
+                            this._athletesCache = null;
+                            localStorage.setItem('tkd_athletes', nextSerialized);
                             this.notify();
                             refreshActiveViewAfterSync();
                         }
@@ -1564,7 +1603,7 @@
             const savedAdminPass = this.getAdminPasscode();
             const savedOrgPass = this.getOrganizerPasscode();
             localStorage.clear();
-            localStorage.setItem('tkd_data_version', 'v17_persistent_draws_jury');
+            localStorage.setItem('tkd_data_version', 'v36_postgres_clean_slate');
             localStorage.setItem('tkd_tournaments', JSON.stringify(SEED_TOURNAMENTS));
             localStorage.setItem('tkd_dojangs',     JSON.stringify(SEED_DOJANGS));
             localStorage.setItem('tkd_athletes',    JSON.stringify(SEED_ATHLETES));
@@ -2431,14 +2470,16 @@
                 updatedAny = true;
             }
 
-            // 1. Athletes Live Sync across devices (non-destructive merge)
+            // 1. Athletes Live Sync across devices (authoritative server snapshot + in-flight local adds)
             if (json.athletes && Array.isArray(json.athletes) && json.athletes.length > 0) {
                 const effectiveServerClearTs = parseInt(localStorage.getItem('tkd_server_clear_ts') || '0', 10) || 0;
                 let curAthletes = [];
                 try { curAthletes = JSON.parse(localStorage.getItem('tkd_athletes') || '[]'); } catch(e) {}
                 if (!Array.isArray(curAthletes)) curAthletes = [];
-                const mergedAthletes = [...curAthletes];
-                let changed = false;
+                const nowMs = Date.now();
+                const nextAthletes = [];
+                const matchedCurIndices = new Set();
+
                 json.athletes.forEach(rawSrvAth => {
                     if (!rawSrvAth) return;
                     const srvTs = Date.parse(rawSrvAth.updatedAt || rawSrvAth.syncedAt || rawSrvAth.createdAt || '') || 0;
@@ -2449,8 +2490,8 @@
                     const srvId = (srvAth.id || '').toString().trim();
                     const srvAthId = (srvAth.athleteId || '').toString().trim();
                     const srvRegId = (srvAth.registrationId || srvAth.kyorixRegistrationId || '').toString().trim();
-                    const idx = mergedAthletes.findIndex(a => {
-                        if (!a) return false;
+                    const idx = curAthletes.findIndex((a, i) => {
+                        if (!a || matchedCurIndices.has(i)) return false;
                         const aId = (a.id || '').toString().trim();
                         const aAthId = (a.athleteId || '').toString().trim();
                         const aRegId = (a.registrationId || a.kyorixRegistrationId || '').toString().trim();
@@ -2460,18 +2501,30 @@
                         return false;
                     });
                     if (idx !== -1) {
-                        const next = normalizeAthleteRecord({ ...mergedAthletes[idx], ...srvAth });
-                        if (JSON.stringify(mergedAthletes[idx]) !== JSON.stringify(next)) {
-                            mergedAthletes[idx] = next;
-                            changed = true;
-                        }
+                        matchedCurIndices.add(idx);
+                        const next = normalizeAthleteRecord({ ...curAthletes[idx], ...srvAth });
+                        delete next._localPendingSaveUntil;
+                        nextAthletes.push(next);
                     } else {
-                        mergedAthletes.unshift(srvAth);
-                        changed = true;
+                        nextAthletes.push(srvAth);
                     }
                 });
-                if (changed) {
-                    localStorage.setItem('tkd_athletes', JSON.stringify(mergedAthletes));
+
+                curAthletes.forEach((locAth, i) => {
+                    if (!locAth || matchedCurIndices.has(i)) return;
+                    if (locAth._localPendingSaveUntil && locAth._localPendingSaveUntil > nowMs) {
+                        nextAthletes.unshift(locAth);
+                    }
+                });
+
+                const nextSerialized = JSON.stringify(nextAthletes);
+                const prevSerialized = localStorage.getItem('tkd_athletes') || '[]';
+                if (prevSerialized !== nextSerialized) {
+                    if (typeof store !== 'undefined') {
+                        store._athletesRawStr = null;
+                        store._athletesCache = null;
+                    }
+                    localStorage.setItem('tkd_athletes', nextSerialized);
                     if (typeof store !== 'undefined' && typeof store.notify === 'function') {
                         store.notify();
                     }
@@ -11469,11 +11522,11 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                                         athDisplayDojang = nameMatch[2].trim();
                                     }
                                 }
-                                // Dynamic resolution for seed athletes (e.g. Rohan Nair ATH-108210) & custom registered academies
+                                // Dynamic resolution for seed athletes & custom registered academies
                                 if (!athDisplayDojang || athDisplayDojang === 'Individual Competitor' || athDisplayDojang === 'Individual (Unattached)' || athDisplayName.toLowerCase() === 'rohan nair' || a.athleteId === 'ATH-108210') {
                                     const aLow = athDisplayName.toLowerCase();
                                     const aId = a.athleteId || a.id || a.kukkiwonNo || '';
-                                    const seedMatch = (typeof SEED_ATHLETES !== 'undefined' && Array.isArray(SEED_ATHLETES))
+                                    const seedMatch = (typeof SEED_ATHLETES !== 'undefined' && Array.isArray(SEED_ATHLETES) && SEED_ATHLETES.length > 0)
                                         ? SEED_ATHLETES.find(s => (s.athleteId && (s.athleteId === aId || s.id === aId)) || (s.name && s.name.trim().toLowerCase() === aLow))
                                         : null;
                                     if (seedMatch && seedMatch.dojangName && seedMatch.dojangName !== 'Individual Competitor' && seedMatch.dojangName !== 'Individual (Unattached)') {
@@ -11496,7 +11549,7 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
                                         <td>
                                             <div class="flex items-center gap-2.5">
                                                 <div class="w-8 h-8 rounded-lg bg-slate-100 border border-slate-200 overflow-hidden shrink-0 flex items-center justify-center font-bold text-xs">
-                                                    ${a.photo ? `<img src="${a.photo}" class="w-full h-full object-cover" onerror="this.style.display='none';this.nextElementSibling.style.display='inline-flex';"><span style="display:none" class="text-slate-700 font-mono">${athDisplayName.slice(0, 2).toUpperCase()}</span>` : `<span class="text-slate-700 font-mono">${athDisplayName.slice(0, 2).toUpperCase()}</span>`}
+                                                    ${a.photo ? `<img src="${a.photo}" loading="lazy" decoding="async" class="w-full h-full object-cover" onerror="this.style.display='none';this.nextElementSibling.style.display='inline-flex';"><span style="display:none" class="text-slate-700 font-mono">${athDisplayName.slice(0, 2).toUpperCase()}</span>` : `<span class="text-slate-700 font-mono">${athDisplayName.slice(0, 2).toUpperCase()}</span>`}
                                                 </div>
                                                 <div>
                                                     <strong class="text-slate-900 text-xs font-bold block">${athDisplayName}</strong>

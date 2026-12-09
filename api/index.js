@@ -10,6 +10,13 @@ try {
     blobSdk = null;
 }
 
+let pgModule = null;
+try {
+    pgModule = require('pg');
+} catch (e) {
+    pgModule = null;
+}
+
 const IS_VERCEL = !!process.env.VERCEL;
 const DATA_DIR = IS_VERCEL ? os.tmpdir() : path.join(__dirname, '../data');
 const PAYMENTS_FILE = path.join(DATA_DIR, 'payments.json');
@@ -46,7 +53,7 @@ let _memSettings = {
     bankName: 'Kotak Mahindra Bank'
 };
 
-const SERVER_DATA_VERSION = 'v35_complete_clean_slate_zero_data';
+const SERVER_DATA_VERSION = 'v36_postgres_clean_slate';
 const VERSION_FILE = path.join(DATA_DIR, 'version.txt');
 
 function initStorage() {
@@ -383,7 +390,7 @@ async function syncClearStateFromBlob() {
     return { clearTimestamp: _lastClearTimestamp, timestamp: _lastSyncTimestamp };
 }
 
-async function getAthletesServerAsync() {
+async function getAthletesFromBlobInternal() {
     if (!isBlobEnabled()) return getAthletesServer();
     try {
         const [master, clearState] = await Promise.all([
@@ -421,7 +428,6 @@ async function getAthletesServerAsync() {
             _memAthletes = sorted;
             if (masterTs > _lastSyncTimestamp) _lastSyncTimestamp = masterTs;
             if (sorted.length > 0 && masterTs >= effectiveClearTs) {
-                // Active dataset exists after any historical clear event; keep clearTimestamp resolved cleanly
                 _lastClearTimestamp = masterClearTs;
             }
             try { fs.writeFileSync(ATHLETES_FILE, JSON.stringify(sorted, null, 2), 'utf8'); } catch (e) {}
@@ -490,22 +496,360 @@ async function getAthletesServerAsync() {
         try { fs.writeFileSync(ATHLETES_FILE, JSON.stringify(result, null, 2), 'utf8'); } catch (e) {}
         return result;
     } catch (err) {
-        console.warn('[BLOB] getAthletesServerAsync fallback:', err.message);
+        console.warn('[BLOB] getAthletesFromBlobInternal fallback:', err.message);
         return getAthletesServer();
     }
+}
+
+// --- PostgreSQL (Neon) Primary Persistent Storage Engine ---
+let _pgPool = null;
+let _pgInitPromise = null;
+
+function getPostgresConnectionString() {
+    return (
+        process.env.DATABASE_URL ||
+        process.env.POSTGRES_URL ||
+        process.env.POSTGRES_PRISMA_URL ||
+        ''
+    ).trim();
+}
+
+function isPgEnabled() {
+    return !!(pgModule && getPostgresConnectionString());
+}
+
+function getPgPool() {
+    if (!isPgEnabled()) return null;
+    if (!_pgPool) {
+        let connStr = getPostgresConnectionString();
+        const useSsl = !/localhost|127\.0\.0\.1/i.test(connStr) || /sslmode=/i.test(connStr);
+        // Strip strict query-level sslmode if we pass explicit ssl object so pg@8.23+ connects cleanly without verify warnings
+        try {
+            const u = new URL(connStr);
+            if (u.searchParams.has('sslmode')) u.searchParams.delete('sslmode');
+            if (u.searchParams.has('channel_binding')) u.searchParams.delete('channel_binding');
+            connStr = u.toString();
+        } catch (e) {}
+        _pgPool = new pgModule.Pool({
+            connectionString: connStr,
+            max: 10,
+            idleTimeoutMillis: 20000,
+            connectionTimeoutMillis: 8000,
+            ssl: useSsl ? { rejectUnauthorized: false } : undefined
+        });
+        _pgPool.on('error', (err) => {
+            console.warn('[PG] Idle pool error:', err && err.message);
+        });
+    }
+    return _pgPool;
+}
+
+async function pgUpsertKv(key, data, updatedMs = Date.now()) {
+    const pool = getPgPool();
+    if (!pool) return;
+    await pool.query(
+        `INSERT INTO kyorix_kv (key, data, updated_ms)
+         VALUES ($1, $2::jsonb, $3)
+         ON CONFLICT (key) DO UPDATE SET data = EXCLUDED.data, updated_ms = EXCLUDED.updated_ms`,
+        [key, JSON.stringify(data), updatedMs]
+    );
+}
+
+async function pgReadKv(key) {
+    const pool = getPgPool();
+    if (!pool) return null;
+    const { rows } = await pool.query('SELECT data, updated_ms FROM kyorix_kv WHERE key = $1 LIMIT 1', [key]);
+    if (!rows || rows.length === 0) return null;
+    return rows[0];
+}
+
+function resolvePgRowUpdatedMs(a) {
+    const parsed = a ? Date.parse(a.updatedAt || a.syncedAt || a.createdAt || '') : NaN;
+    return (!isNaN(parsed) && parsed > 0) ? parsed : Date.now();
+}
+
+async function pgUpsertAthletesBatch(athletesList, { doNothingOnConflict = false } = {}) {
+    const pool = getPgPool();
+    if (!pool || !Array.isArray(athletesList) || athletesList.length === 0) return;
+
+    // Deduplicate by primary key within batch so Postgres ON CONFLICT never hits the same row twice
+    const byId = new Map();
+    for (const a of athletesList) {
+        if (!a || typeof a !== 'object') continue;
+        const primaryId = String(a.id || a.kyorixAthleteId || a.athleteId || '').trim();
+        if (!primaryId) continue;
+        byId.set(primaryId, { ...a, id: primaryId });
+    }
+    const uniqueRows = Array.from(byId.values());
+    if (uniqueRows.length === 0) return;
+
+    const CHUNK = 120;
+    const conflictClause = doNothingOnConflict
+        ? 'ON CONFLICT (id) DO NOTHING'
+        : `ON CONFLICT (id) DO UPDATE SET
+            athlete_id = EXCLUDED.athlete_id,
+            kyorix_athlete_id = EXCLUDED.kyorix_athlete_id,
+            registration_id = EXCLUDED.registration_id,
+            kyorix_registration_id = EXCLUDED.kyorix_registration_id,
+            idempotency_key = EXCLUDED.idempotency_key,
+            name = EXCLUDED.name,
+            dojang_name = EXCLUDED.dojang_name,
+            synced_from = EXCLUDED.synced_from,
+            updated_ms = EXCLUDED.updated_ms,
+            data = EXCLUDED.data`;
+
+    for (let i = 0; i < uniqueRows.length; i += CHUNK) {
+        const slice = uniqueRows.slice(i, i + CHUNK);
+        const values = [];
+        const placeholders = [];
+        slice.forEach((a, idx) => {
+            const base = idx * 11;
+            placeholders.push(
+                `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, $${base + 6}, $${base + 7}, $${base + 8}, $${base + 9}, $${base + 10}, $${base + 11}::jsonb)`
+            );
+            values.push(
+                a.id,
+                String(a.athleteId || a.localAthleteId || '').trim(),
+                String(a.kyorixAthleteId || a.id || '').trim(),
+                String(a.registrationId || '').trim(),
+                String(a.kyorixRegistrationId || a.registrationId || '').trim(),
+                String(a.idempotencyKey || '').trim(),
+                String(a.name || '').trim(),
+                String(a.dojangName || a.academyName || a.club || '').trim(),
+                String(a.syncedFrom || '').trim(),
+                resolvePgRowUpdatedMs(a),
+                JSON.stringify(a)
+            );
+        });
+        const sql = `
+            INSERT INTO kyorix_athletes (
+                id, athlete_id, kyorix_athlete_id, registration_id, kyorix_registration_id,
+                idempotency_key, name, dojang_name, synced_from, updated_ms, data
+            ) VALUES ${placeholders.join(', ')}
+            ${conflictClause}
+        `;
+        await pool.query(sql, values);
+    }
+}
+
+async function pgFindMatchingAthletes(rawList) {
+    const pool = getPgPool();
+    if (!pool || !Array.isArray(rawList) || rawList.length === 0) return [];
+
+    const idSet = new Set();
+    const regSet = new Set();
+    const idempSet = new Set();
+    const nameSet = new Set();
+
+    for (const item of rawList) {
+        if (!item || typeof item !== 'object') continue;
+        const localId = String(item.athleteId || item.localAthleteId || item.id || '').trim();
+        if (localId) {
+            idSet.add(localId);
+            idSet.add(localId.startsWith('ath-') ? localId : `ath-${localId}`);
+        }
+        if (item.kyorixAthleteId) idSet.add(String(item.kyorixAthleteId).trim());
+        const regId = String(item.registrationId || item.kyorixRegistrationId || '').trim();
+        if (regId) regSet.add(regId);
+        if (item.idempotencyKey) idempSet.add(String(item.idempotencyKey).trim());
+        const firstName = (item.firstName || '').trim();
+        const lastName = (item.lastName || '').trim();
+        const fullName = String(item.name || `${firstName} ${lastName}`).trim().toLowerCase();
+        if (fullName) nameSet.add(fullName);
+    }
+
+    const { rows } = await pool.query(
+        `SELECT data FROM kyorix_athletes
+         WHERE id = ANY($1::text[])
+            OR athlete_id = ANY($1::text[])
+            OR kyorix_athlete_id = ANY($1::text[])
+            OR registration_id = ANY($2::text[])
+            OR kyorix_registration_id = ANY($2::text[])
+            OR idempotency_key = ANY($3::text[])
+            OR lower(trim(COALESCE(name, ''))) = ANY($4::text[])`,
+        [Array.from(idSet), Array.from(regSet), Array.from(idempSet), Array.from(nameSet)]
+    );
+    return rows.map(r => r.data).filter(Boolean);
+}
+
+async function pgSyncClearState() {
+    const row = await pgReadKv('clear_state');
+    if (row && row.data && typeof row.data === 'object') {
+        if (typeof row.data.clearTimestamp === 'number') {
+            _lastClearTimestamp = row.data.clearTimestamp;
+        }
+        if (typeof row.data.timestamp === 'number' && row.data.timestamp > _lastSyncTimestamp) {
+            _lastSyncTimestamp = row.data.timestamp;
+        }
+        return row.data;
+    }
+    return { clearTimestamp: _lastClearTimestamp, timestamp: _lastSyncTimestamp };
+}
+
+async function ensurePgInitialized() {
+    if (!isPgEnabled()) return false;
+    if (_pgInitPromise) return _pgInitPromise;
+    _pgInitPromise = (async () => {
+        const pool = getPgPool();
+        await pool.query(`
+            CREATE TABLE IF NOT EXISTS kyorix_athletes (
+                id TEXT PRIMARY KEY,
+                athlete_id TEXT DEFAULT '',
+                kyorix_athlete_id TEXT DEFAULT '',
+                registration_id TEXT DEFAULT '',
+                kyorix_registration_id TEXT DEFAULT '',
+                idempotency_key TEXT DEFAULT '',
+                name TEXT DEFAULT '',
+                dojang_name TEXT DEFAULT '',
+                synced_from TEXT DEFAULT '',
+                updated_ms BIGINT NOT NULL DEFAULT 0,
+                data JSONB NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_kyorix_athletes_updated_ms ON kyorix_athletes (updated_ms DESC);
+            CREATE INDEX IF NOT EXISTS idx_kyorix_athletes_athlete_id ON kyorix_athletes (athlete_id);
+            CREATE INDEX IF NOT EXISTS idx_kyorix_athletes_reg_id ON kyorix_athletes (registration_id);
+            CREATE INDEX IF NOT EXISTS idx_kyorix_athletes_idemp ON kyorix_athletes (idempotency_key);
+            CREATE INDEX IF NOT EXISTS idx_kyorix_athletes_name_lower ON kyorix_athletes (lower(trim(COALESCE(name, ''))));
+            CREATE TABLE IF NOT EXISTS kyorix_kv (
+                key TEXT PRIMARY KEY,
+                data JSONB NOT NULL,
+                updated_ms BIGINT NOT NULL DEFAULT 0
+            );
+        `);
+
+        const { rows: kvRows } = await pool.query(
+            `SELECT key, data FROM kyorix_kv WHERE key IN ('clear_state', 'blob_migrated_v1')`
+        );
+        const kvMap = new Map(kvRows.map(r => [r.key, r.data]));
+        const existingClear = kvMap.get('clear_state');
+        if (existingClear && typeof existingClear === 'object') {
+            if (typeof existingClear.clearTimestamp === 'number') _lastClearTimestamp = existingClear.clearTimestamp;
+            if (typeof existingClear.timestamp === 'number' && existingClear.timestamp > _lastSyncTimestamp) {
+                _lastSyncTimestamp = existingClear.timestamp;
+            }
+        }
+
+        // One-time seamless migration of already-synced athletes/brackets from Vercel Blob -> Neon Postgres
+        if (!kvMap.has('blob_migrated_v1') && isBlobEnabled()) {
+            try {
+                const [{ rows: cntRows }, blobAthletes, blobClear, blobBrackets, blobCompetitors, blobCourts] = await Promise.all([
+                    pool.query('SELECT COUNT(*)::int AS cnt FROM kyorix_athletes'),
+                    getAthletesFromBlobInternal(),
+                    syncClearStateFromBlob(),
+                    blobReadJson(BLOB_BRACKETS_PATH),
+                    blobReadJson(BLOB_COMPETITORS_PATH),
+                    blobReadJson(BLOB_COURTS_PATH)
+                ]);
+                const pgCount = cntRows && cntRows[0] ? cntRows[0].cnt : 0;
+                const clearTs = (blobClear && typeof blobClear.clearTimestamp === 'number') ? blobClear.clearTimestamp : 0;
+                let migratedCount = 0;
+
+                if (pgCount === 0 && Array.isArray(blobAthletes) && blobAthletes.length > 0 && clearTs === 0) {
+                    await pgUpsertAthletesBatch(blobAthletes, { doNothingOnConflict: true });
+                    migratedCount = blobAthletes.length;
+                }
+                if (!existingClear) {
+                    await pgUpsertKv('clear_state', {
+                        clearTimestamp: migratedCount > 0 ? 0 : clearTs,
+                        timestamp: (blobClear && blobClear.timestamp) || Date.now()
+                    });
+                }
+                if (blobBrackets && typeof blobBrackets === 'object') {
+                    await pool.query(
+                        `INSERT INTO kyorix_kv (key, data, updated_ms) VALUES ('brackets', $1::jsonb, $2) ON CONFLICT (key) DO NOTHING`,
+                        [JSON.stringify(sanitizeBrackets(blobBrackets)), Date.now()]
+                    );
+                }
+                if (Array.isArray(blobCompetitors)) {
+                    await pool.query(
+                        `INSERT INTO kyorix_kv (key, data, updated_ms) VALUES ('competitors', $1::jsonb, $2) ON CONFLICT (key) DO NOTHING`,
+                        [JSON.stringify(sanitizeCompetitors(blobCompetitors)), Date.now()]
+                    );
+                }
+                if (blobCourts && typeof blobCourts === 'object') {
+                    await pool.query(
+                        `INSERT INTO kyorix_kv (key, data, updated_ms) VALUES ('courts', $1::jsonb, $2) ON CONFLICT (key) DO NOTHING`,
+                        [JSON.stringify(sanitizeCourts(blobCourts)), Date.now()]
+                    );
+                }
+                await pgUpsertKv('blob_migrated_v1', {
+                    migrated: true,
+                    count: migratedCount,
+                    at: new Date().toISOString()
+                });
+            } catch (migErr) {
+                console.warn('[PG] One-time Blob migration warning:', migErr && migErr.message);
+            }
+        }
+        return true;
+    })().catch(err => {
+        _pgInitPromise = null;
+        throw err;
+    });
+    return _pgInitPromise;
+}
+
+async function getAthletesServerAsync() {
+    if (isPgEnabled()) {
+        try {
+            await ensurePgInitialized();
+            const pool = getPgPool();
+            const [athRes, clearState] = await Promise.all([
+                pool.query('SELECT data FROM kyorix_athletes ORDER BY updated_ms DESC'),
+                pgSyncClearState()
+            ]);
+            const result = (athRes.rows || []).map(r => r.data).filter(Boolean);
+            _memAthletes = result;
+            if (clearState && typeof clearState.clearTimestamp === 'number') {
+                _lastClearTimestamp = result.length > 0 ? 0 : clearState.clearTimestamp;
+            }
+            if (clearState && typeof clearState.timestamp === 'number' && clearState.timestamp > _lastSyncTimestamp) {
+                _lastSyncTimestamp = clearState.timestamp;
+            }
+            try { fs.writeFileSync(ATHLETES_FILE, JSON.stringify(result, null, 2), 'utf8'); } catch (e) {}
+            return result;
+        } catch (err) {
+            console.warn('[PG] getAthletesServerAsync fallback:', err && err.message);
+        }
+    }
+    return await getAthletesFromBlobInternal();
 }
 
 async function persistAthletesMasterAsync(allAthletes, options = {}) {
     const list = Array.isArray(allAthletes) ? allAthletes : [];
     const nowTs = Math.max(Date.now(), _lastSyncTimestamp + 1);
     _lastSyncTimestamp = nowTs;
+    const clearTsToWrite = options.resetClearTimestamp !== false && list.length > 0 ? 0 : _lastClearTimestamp;
     if (options.resetClearTimestamp !== false && list.length > 0) {
         _lastClearTimestamp = 0;
     }
+
+    if (isPgEnabled()) {
+        await ensurePgInitialized();
+        if (options.upsertedOnly && Array.isArray(options.upsertedOnly) && options.upsertedOnly.length > 0) {
+            await Promise.all([
+                pgUpsertAthletesBatch(options.upsertedOnly),
+                pgUpsertKv('clear_state', { clearTimestamp: clearTsToWrite, timestamp: nowTs }, nowTs)
+            ]);
+            // Keep in-memory fallback list complete by merging rather than shrinking
+            const mem = Array.isArray(_memAthletes) ? [..._memAthletes] : [];
+            const memMap = new Map(mem.filter(x => x && x.id).map(x => [x.id, x]));
+            options.upsertedOnly.forEach(x => { if (x && x.id) memMap.set(x.id, x); });
+            _memAthletes = Array.from(memMap.values());
+        } else {
+            saveAthletesServer(list);
+            _lastSyncTimestamp = nowTs;
+            await Promise.all([
+                pgUpsertAthletesBatch(list),
+                pgUpsertKv('clear_state', { clearTimestamp: clearTsToWrite, timestamp: nowTs }, nowTs)
+            ]);
+        }
+        return list;
+    }
+
     saveAthletesServer(list);
     _lastSyncTimestamp = nowTs;
     if (!isBlobEnabled()) return list;
-    const clearTsToWrite = options.resetClearTimestamp !== false && list.length > 0 ? 0 : _lastClearTimestamp;
     await Promise.all([
         blobWriteJson(BLOB_ATHLETES_MASTER_PATH, {
             version: 2,
@@ -522,8 +866,21 @@ async function persistAthletesMasterAsync(allAthletes, options = {}) {
 }
 
 async function upsertAthleteBlobsAsync(athletesToWrite, fullList = null) {
+    const toWrite = Array.isArray(athletesToWrite) ? athletesToWrite : [];
+    if (toWrite.length === 0) return;
+    if (isPgEnabled()) {
+        await ensurePgInitialized();
+        const nowTs = Math.max(Date.now(), _lastSyncTimestamp + 1);
+        _lastSyncTimestamp = nowTs;
+        _lastClearTimestamp = 0;
+        await Promise.all([
+            pgUpsertAthletesBatch(toWrite),
+            pgUpsertKv('clear_state', { clearTimestamp: 0, timestamp: nowTs }, nowTs)
+        ]);
+        return;
+    }
     const list = Array.isArray(fullList) ? fullList : getAthletesServer();
-    if (!isBlobEnabled() || !Array.isArray(athletesToWrite) || athletesToWrite.length === 0) return;
+    if (!isBlobEnabled()) return;
     await persistAthletesMasterAsync(list, { resetClearTimestamp: true });
 }
 
@@ -536,6 +893,15 @@ async function replaceAllAthletesAsync(athletesList) {
         _blobJsonCache.clear();
         saveAthletesServer([]);
         _lastSyncTimestamp = nowTs;
+        if (isPgEnabled()) {
+            await ensurePgInitialized();
+            const pool = getPgPool();
+            await Promise.all([
+                pool.query('DELETE FROM kyorix_athletes'),
+                pgUpsertKv('clear_state', { clearTimestamp: _lastClearTimestamp, timestamp: _lastSyncTimestamp }, nowTs),
+                pgUpsertKv('blob_migrated_v1', { migrated: true, cleared: true, timestamp: nowTs }, nowTs)
+            ]);
+        }
         if (isBlobEnabled()) {
             await Promise.all([
                 blobDeleteAllByPrefix(BLOB_ATHLETES_PREFIX),
@@ -551,11 +917,37 @@ async function replaceAllAthletesAsync(athletesList) {
         return [];
     }
     _lastClearTimestamp = 0;
+    if (isPgEnabled()) {
+        await ensurePgInitialized();
+        const pool = getPgPool();
+        await pool.query('DELETE FROM kyorix_athletes');
+        await Promise.all([
+            pgUpsertAthletesBatch(list),
+            pgUpsertKv('clear_state', { clearTimestamp: 0, timestamp: nowTs }, nowTs),
+            pgUpsertKv('blob_migrated_v1', { migrated: true, count: list.length, timestamp: nowTs }, nowTs)
+        ]);
+        saveAthletesServer(list);
+        _lastSyncTimestamp = nowTs;
+        return list;
+    }
     await persistAthletesMasterAsync(list, { resetClearTimestamp: true });
     return list;
 }
 
 async function getBracketsServerAsync() {
+    if (isPgEnabled()) {
+        try {
+            await ensurePgInitialized();
+            const row = await pgReadKv('brackets');
+            if (row && row.data && typeof row.data === 'object') {
+                _memBrackets = sanitizeBrackets(row.data);
+                try { fs.writeFileSync(BRACKETS_FILE, JSON.stringify(_memBrackets, null, 2), 'utf8'); } catch (e) {}
+                return _memBrackets;
+            }
+        } catch (err) {
+            console.warn('[PG] getBracketsServerAsync fallback:', err && err.message);
+        }
+    }
     if (!isBlobEnabled()) return getBracketsServer();
     const data = await blobReadJson(BLOB_BRACKETS_PATH);
     if (data && typeof data === 'object') {
@@ -568,13 +960,32 @@ async function getBracketsServerAsync() {
 
 async function saveBracketsServerAsync(incoming, isClearAll = false) {
     const changed = saveBracketsServer(incoming, isClearAll);
-    if (isBlobEnabled() && (changed || isClearAll)) {
-        await blobWriteJson(BLOB_BRACKETS_PATH, isClearAll ? {} : _memBrackets);
+    const payload = isClearAll ? {} : _memBrackets;
+    if (changed || isClearAll) {
+        if (isPgEnabled()) {
+            await ensurePgInitialized();
+            await pgUpsertKv('brackets', payload, _lastSyncTimestamp);
+        } else if (isBlobEnabled()) {
+            await blobWriteJson(BLOB_BRACKETS_PATH, payload);
+        }
     }
     return changed;
 }
 
 async function getCompetitorsServerAsync() {
+    if (isPgEnabled()) {
+        try {
+            await ensurePgInitialized();
+            const row = await pgReadKv('competitors');
+            if (row && Array.isArray(row.data)) {
+                _memCompetitors = sanitizeCompetitors(row.data);
+                try { fs.writeFileSync(COMPETITORS_FILE, JSON.stringify(_memCompetitors, null, 2), 'utf8'); } catch (e) {}
+                return _memCompetitors;
+            }
+        } catch (err) {
+            console.warn('[PG] getCompetitorsServerAsync fallback:', err && err.message);
+        }
+    }
     if (!isBlobEnabled()) return getCompetitorsServer();
     const data = await blobReadJson(BLOB_COMPETITORS_PATH);
     if (Array.isArray(data)) {
@@ -587,13 +998,32 @@ async function getCompetitorsServerAsync() {
 
 async function saveCompetitorsServerAsync(incoming, isClearAll = false) {
     const changed = saveCompetitorsServer(incoming, isClearAll);
-    if (isBlobEnabled() && (changed || isClearAll)) {
-        await blobWriteJson(BLOB_COMPETITORS_PATH, isClearAll ? [] : _memCompetitors);
+    const payload = isClearAll ? [] : _memCompetitors;
+    if (changed || isClearAll) {
+        if (isPgEnabled()) {
+            await ensurePgInitialized();
+            await pgUpsertKv('competitors', payload, _lastSyncTimestamp);
+        } else if (isBlobEnabled()) {
+            await blobWriteJson(BLOB_COMPETITORS_PATH, payload);
+        }
     }
     return changed;
 }
 
 async function getCourtsServerAsync() {
+    if (isPgEnabled()) {
+        try {
+            await ensurePgInitialized();
+            const row = await pgReadKv('courts');
+            if (row && row.data && typeof row.data === 'object') {
+                _memCourts = sanitizeCourts(row.data);
+                try { fs.writeFileSync(COURTS_FILE, JSON.stringify(_memCourts, null, 2), 'utf8'); } catch (e) {}
+                return _memCourts;
+            }
+        } catch (err) {
+            console.warn('[PG] getCourtsServerAsync fallback:', err && err.message);
+        }
+    }
     if (!isBlobEnabled()) return getCourtsServer();
     const data = await blobReadJson(BLOB_COURTS_PATH);
     if (data && typeof data === 'object') {
@@ -606,8 +1036,14 @@ async function getCourtsServerAsync() {
 
 async function saveCourtsServerAsync(courts, isClearAll = false) {
     const changed = saveCourtsServer(courts);
-    if (isBlobEnabled() && (changed || isClearAll)) {
-        await blobWriteJson(BLOB_COURTS_PATH, isClearAll ? {} : _memCourts);
+    const payload = isClearAll ? {} : _memCourts;
+    if (changed || isClearAll) {
+        if (isPgEnabled()) {
+            await ensurePgInitialized();
+            await pgUpsertKv('courts', payload, _lastSyncTimestamp);
+        } else if (isBlobEnabled()) {
+            await blobWriteJson(BLOB_COURTS_PATH, payload);
+        }
     }
     return changed;
 }
@@ -1086,10 +1522,22 @@ module.exports = async function handler(req, res) {
             res.end();
             return;
         }
+        let dbHealth = {};
+        if (isPgEnabled()) {
+            try {
+                await ensurePgInitialized();
+                const pool = getPgPool();
+                const { rows } = await pool.query('SELECT COUNT(*)::int AS cnt FROM kyorix_athletes');
+                dbHealth = { database: 'neon-postgres', athleteCount: rows[0] ? rows[0].cnt : 0 };
+            } catch (dbErr) {
+                dbHealth = { database: 'fallback', dbWarning: dbErr && dbErr.message };
+            }
+        }
         return sendJson(res, 200, {
             status: 'ok',
             version: '1.0',
-            serverTime: new Date().toISOString()
+            serverTime: new Date().toISOString(),
+            ...dbHealth
         });
     }
 
@@ -1137,7 +1585,13 @@ module.exports = async function handler(req, res) {
                 });
             }
 
-            const currentAthletes = await getAthletesServerAsync();
+            let currentAthletes;
+            if (isPgEnabled()) {
+                await ensurePgInitialized();
+                currentAthletes = await pgFindMatchingAthletes(rawList);
+            } else {
+                currentAthletes = await getAthletesServerAsync();
+            }
             const ingestedAthletes = [];
 
             for (const item of rawList) {
@@ -1311,8 +1765,15 @@ module.exports = async function handler(req, res) {
                 ingestedAthletes.push(athleteRecord);
             }
 
-            saveAthletesServer(currentAthletes);
-            await persistAthletesMasterAsync(currentAthletes, { resetClearTimestamp: true });
+            if (isPgEnabled()) {
+                await upsertAthleteBlobsAsync(ingestedAthletes);
+            } else {
+                saveAthletesServer(currentAthletes);
+                await persistAthletesMasterAsync(currentAthletes, {
+                    resetClearTimestamp: true,
+                    upsertedOnly: ingestedAthletes
+                });
+            }
 
             const primarySynced = ingestedAthletes[0] || {};
             return sendJson(res, 200, {
@@ -1900,7 +2361,13 @@ module.exports = async function handler(req, res) {
             if (!body || !body.name) {
                 return sendJson(res, 400, { success: false, error: 'Athlete name is required.' });
             }
-            const athletes = await getAthletesServerAsync();
+            let athletes;
+            if (isPgEnabled()) {
+                await ensurePgInitialized();
+                athletes = await pgFindMatchingAthletes([body]);
+            } else {
+                athletes = await getAthletesServerAsync();
+            }
             const athId = body.id || ('ath-' + Date.now().toString(36));
             const athIdx = athletes.findIndex(a => 
                 (body.id && a.id === body.id) ||
@@ -1928,8 +2395,12 @@ module.exports = async function handler(req, res) {
             } else {
                 athletes.unshift(savedAth);
             }
-            saveAthletesServer(athletes);
-            await persistAthletesMasterAsync(athletes, { resetClearTimestamp: true });
+            if (isPgEnabled()) {
+                await upsertAthleteBlobsAsync([savedAth], athletes);
+            } else {
+                saveAthletesServer(athletes);
+                await persistAthletesMasterAsync(athletes, { resetClearTimestamp: true });
+            }
             return sendJson(res, 201, { success: true, athlete: savedAth });
         } catch (err) {
             return sendJson(res, 500, { success: false, error: 'Failed to save athlete.' });
@@ -1942,6 +2413,26 @@ module.exports = async function handler(req, res) {
         try {
             const targetId = athPatchMatch[1];
             const body = await parseJsonBody(req);
+            if (isPgEnabled()) {
+                await ensurePgInitialized();
+                const pool = getPgPool();
+                const { rows } = await pool.query(
+                    `SELECT data FROM kyorix_athletes
+                     WHERE id = $1 OR athlete_id = $1 OR kyorix_athlete_id = $1
+                     LIMIT 1`,
+                    [targetId]
+                );
+                if (!rows || rows.length === 0) {
+                    return sendJson(res, 404, { success: false, error: 'Athlete not found.' });
+                }
+                const updatedAth = {
+                    ...rows[0].data,
+                    ...body,
+                    updatedAt: new Date().toISOString()
+                };
+                await upsertAthleteBlobsAsync([updatedAth]);
+                return sendJson(res, 200, { success: true, athlete: updatedAth });
+            }
             const athletes = await getAthletesServerAsync();
             const idx = athletes.findIndex(a => a.id === targetId || a.athleteId === targetId);
             if (idx === -1) {
