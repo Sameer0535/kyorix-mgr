@@ -1419,6 +1419,7 @@
                 if (res.ok) {
                     const data = await res.json();
                     const serverClearTs = parseInt(localStorage.getItem('tkd_server_clear_ts') || '0', 10) || 0;
+                    const athletesList = data && Array.isArray(data.athletes) ? data.athletes : [];
 
                     if (data && data.clearTimestamp && data.clearTimestamp > serverClearTs) {
                         localStorage.setItem('tkd_server_clear_ts', String(data.clearTimestamp));
@@ -1427,20 +1428,23 @@
                         localStorage.setItem('tkd_athletes', '[]');
                         this.athletes = [];
                         this.notify();
-                        return [];
+                        if (athletesList.length === 0) {
+                            return [];
+                        }
                     }
                     if (window._clearInFlight) {
                         return this.getAthletes();
                     }
-                    if (data && Array.isArray(data.athletes) && data.athletes.length > 0) {
+                    if (athletesList.length > 0) {
+                        const effectiveServerClearTs = parseInt(localStorage.getItem('tkd_server_clear_ts') || '0', 10) || 0;
                         const localList = JSON.parse(localStorage.getItem('tkd_athletes') || '[]');
                         const merged = Array.isArray(localList) ? [...localList] : [];
                         let changed = false;
 
-                        data.athletes.forEach(rawSrvAth => {
+                        athletesList.forEach(rawSrvAth => {
                             if (!rawSrvAth) return;
                             const srvTs = Date.parse(rawSrvAth.updatedAt || rawSrvAth.syncedAt || rawSrvAth.createdAt || '') || 0;
-                            if (serverClearTs > 0 && srvTs > 0 && srvTs <= serverClearTs) {
+                            if (effectiveServerClearTs > 0 && srvTs > 0 && srvTs <= effectiveServerClearTs) {
                                 return;
                             }
                             const srvAth = normalizeAthleteRecord(rawSrvAth);
@@ -2429,6 +2433,7 @@
 
             // 1. Athletes Live Sync across devices (non-destructive merge)
             if (json.athletes && Array.isArray(json.athletes) && json.athletes.length > 0) {
+                const effectiveServerClearTs = parseInt(localStorage.getItem('tkd_server_clear_ts') || '0', 10) || 0;
                 let curAthletes = [];
                 try { curAthletes = JSON.parse(localStorage.getItem('tkd_athletes') || '[]'); } catch(e) {}
                 if (!Array.isArray(curAthletes)) curAthletes = [];
@@ -2437,7 +2442,7 @@
                 json.athletes.forEach(rawSrvAth => {
                     if (!rawSrvAth) return;
                     const srvTs = Date.parse(rawSrvAth.updatedAt || rawSrvAth.syncedAt || rawSrvAth.createdAt || '') || 0;
-                    if (serverClearTs > 0 && srvTs > 0 && srvTs <= serverClearTs) {
+                    if (effectiveServerClearTs > 0 && srvTs > 0 && srvTs <= effectiveServerClearTs) {
                         return;
                     }
                     const srvAth = normalizeAthleteRecord(rawSrvAth);
