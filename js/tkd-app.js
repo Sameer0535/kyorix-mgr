@@ -4809,14 +4809,30 @@ if (typeof window !== 'undefined') {
             name: 'Recognised Individual Poomsae',
             Freshers: [
                 { name: 'Recognised Individual (Children)', ageLabel: 'Under 12 Years / Ages 5–11 (Born After 2014)', ageRange: 'Under 12 Yrs (Ages 5–11)', code: 'PO-IND-FR-CHILD', type: 'INDIVIDUAL', tier: 'FRESHERS', division: 'Children' },
+                { name: 'Recognised Individual (Kids)', ageLabel: 'Kids Division', ageRange: 'Kids', code: 'PO-IND-FR-KIDS', type: 'INDIVIDUAL', tier: 'FRESHERS', division: 'Kids' },
                 { name: 'Recognised Individual (Sub Junior)', ageLabel: 'Ages 10–11 (Born 2013–2014)', ageRange: 'Ages 10–11 (2013–2014)', code: 'PO-IND-FR-SUBJUN', type: 'INDIVIDUAL', tier: 'FRESHERS', division: 'Sub-Junior' },
-                { name: 'Recognised Individual (Cadet)', ageLabel: 'Ages 12–14 (Born 2010–2012)', ageRange: 'Ages 12–14 (2010–2012)', code: 'PO-IND-FR-CADET', type: 'INDIVIDUAL', tier: 'FRESHERS', division: 'Cadet' }
+                { name: 'Recognised Individual (Cadet)', ageLabel: 'Ages 12–14 (Born 2010–2012)', ageRange: 'Ages 12–14 (2010–2012)', code: 'PO-IND-FR-CADET', type: 'INDIVIDUAL', tier: 'FRESHERS', division: 'Cadet' },
+                { name: 'Recognised Individual (Junior I)', ageLabel: 'Under 12 Years (Born 2014 & After)', ageRange: 'Under 12 Yrs (Born 2014+)', code: 'PO-IND-FR-JUN1', type: 'INDIVIDUAL', tier: 'FRESHERS', division: 'Junior I' },
+                { name: 'Recognised Individual (Junior II)', ageLabel: 'Under 15 Years (Born 2011–2013)', ageRange: 'Under 15 Yrs (2011–2013)', code: 'PO-IND-FR-JUN2', type: 'INDIVIDUAL', tier: 'FRESHERS', division: 'Junior II' },
+                { name: 'Recognised Individual (Under 10)', ageLabel: 'Under 10 Years', ageRange: 'Under 10 Yrs', code: 'PO-IND-FR-U10', type: 'INDIVIDUAL', tier: 'FRESHERS', division: 'Under 10' },
+                { name: 'Recognised Individual (Under 14)', ageLabel: 'Under 14 Years', ageRange: 'Under 14 Yrs', code: 'PO-IND-FR-U14', type: 'INDIVIDUAL', tier: 'FRESHERS', division: 'Under 14' },
+                { name: 'Recognised Individual (Under 17)', ageLabel: 'Under 17 Years', ageRange: 'Under 17 Yrs', code: 'PO-IND-FR-U17', type: 'INDIVIDUAL', tier: 'FRESHERS', division: 'Under 17' },
+                { name: 'Recognised Individual (Senior I)', ageLabel: 'Under 29 Years (Born 1997–2007)', ageRange: 'Under 29 Yrs (1997–2007)', code: 'PO-IND-FR-SEN1', type: 'INDIVIDUAL', tier: 'FRESHERS', division: 'Senior I' },
+                { name: 'Recognised Individual (Individual)', ageLabel: 'Open Individual Division', ageRange: 'Individual', code: 'PO-IND-FR-OPEN', type: 'INDIVIDUAL', tier: 'FRESHERS', division: 'Individual' }
             ],
             Regular: [
+                { name: 'Recognised Individual (Children)', ageLabel: 'Under 12 Years / Ages 5–11', ageRange: 'Under 12 Yrs (Ages 5–11)', code: 'PO-IND-REG-CHILD', type: 'INDIVIDUAL', tier: 'REGULAR', division: 'Children' },
+                { name: 'Recognised Individual (Kids)', ageLabel: 'Kids Division', ageRange: 'Kids', code: 'PO-IND-REG-KIDS', type: 'INDIVIDUAL', tier: 'REGULAR', division: 'Kids' },
+                { name: 'Recognised Individual (Sub Junior)', ageLabel: 'Ages 10–11 (Born 2013–2014)', ageRange: 'Ages 10–11 (2013–2014)', code: 'PO-IND-REG-SUBJUN', type: 'INDIVIDUAL', tier: 'REGULAR', division: 'Sub Junior' },
+                { name: 'Recognised Individual (Cadet)', ageLabel: 'Ages 12–14 (Born 2010–2012)', ageRange: 'Ages 12–14 (2010–2012)', code: 'PO-IND-REG-CADET', type: 'INDIVIDUAL', tier: 'REGULAR', division: 'Cadet' },
                 { name: 'Recognised Individual (Junior I)', ageLabel: 'Under 12 Years (Born 2014 & After)', ageRange: 'Under 12 Yrs (Born 2014+)', code: 'PO-IND-REG-JUN1', type: 'INDIVIDUAL', tier: 'REGULAR', division: 'Children / Sub-Junior' },
                 { name: 'Recognised Individual (Junior II)', ageLabel: 'Under 15 Years (Born 2011–2013)', ageRange: 'Under 15 Yrs (2011–2013)', code: 'PO-IND-REG-JUN2', type: 'INDIVIDUAL', tier: 'REGULAR', division: 'Cadet' },
+                { name: 'Recognised Individual (Under 10)', ageLabel: 'Under 10 Years', ageRange: 'Under 10 Yrs', code: 'PO-IND-REG-U10', type: 'INDIVIDUAL', tier: 'REGULAR', division: 'Under 10' },
+                { name: 'Recognised Individual (Under 14)', ageLabel: 'Under 14 Years', ageRange: 'Under 14 Yrs', code: 'PO-IND-REG-U14', type: 'INDIVIDUAL', tier: 'REGULAR', division: 'Under 14' },
+                { name: 'Recognised Individual (Under 17)', ageLabel: 'Under 17 Years', ageRange: 'Under 17 Yrs', code: 'PO-IND-REG-U17', type: 'INDIVIDUAL', tier: 'REGULAR', division: 'Under 17' },
                 { name: 'Recognised Individual (Junior III)', ageLabel: 'Under 18 Years (Born 2008–2010)', ageRange: 'Under 18 Yrs (2008–2010)', code: 'PO-IND-REG-JUN3', type: 'INDIVIDUAL', tier: 'REGULAR', division: 'Junior' },
                 { name: 'Recognised Individual (Senior I)', ageLabel: 'Under 29 Years (Born 1997–2007)', ageRange: 'Under 29 Yrs (1997–2007)', code: 'PO-IND-REG-SEN1', type: 'INDIVIDUAL', tier: 'REGULAR', division: 'Senior' },
+                { name: 'Recognised Individual (Individual)', ageLabel: 'Open Individual Division', ageRange: 'Individual', code: 'PO-IND-REG-OPEN', type: 'INDIVIDUAL', tier: 'REGULAR', division: 'Individual' },
                 { name: 'Recognised Individual (Senior II)', ageLabel: 'Under 39 Years (Born 1987–1996)', ageRange: 'Under 39 Yrs (1987–1996)', code: 'PO-IND-REG-SEN2', type: 'INDIVIDUAL', tier: 'REGULAR', division: 'Senior' },
                 { name: 'Recognised Individual (Senior III)', ageLabel: 'Under 49 Years (Born 1977–1986)', ageRange: 'Under 49 Yrs (1977–1986)', code: 'PO-IND-REG-SEN3', type: 'INDIVIDUAL', tier: 'REGULAR', division: 'Senior' },
                 { name: 'Recognised Individual (Senior IV)', ageLabel: 'Under 59 Years (Born 1967–1976)', ageRange: 'Under 59 Yrs (1967–1976)', code: 'PO-IND-REG-SEN4', type: 'INDIVIDUAL', tier: 'REGULAR', division: 'Senior' },
@@ -17141,7 +17157,7 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
 
                 <!-- Full Embedded Draws Engine Iframe -->
                 <div class="relative w-full bg-slate-900 rounded-2xl overflow-hidden shadow-lg border border-slate-200">
-                    <iframe id="tkd-draws-iframe" src="draws-app/index.html?v=509" class="w-full border-0 block bg-slate-950" style="height: calc(100vh - 170px); min-height: 850px;" allow="fullscreen"></iframe>
+                    <iframe id="tkd-draws-iframe" src="draws-app/index.html?v=510" class="w-full border-0 block bg-slate-950" style="height: calc(100vh - 170px); min-height: 850px;" allow="fullscreen"></iframe>
                 </div>
             </div>
         `;
