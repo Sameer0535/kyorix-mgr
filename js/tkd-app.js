@@ -1278,6 +1278,13 @@
                         method: 'PATCH',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify(patch)
+                    }).then(r => {
+                        if (!r.ok && (r.status === 503 || r.status === 500) && !window._warnedDbQuotaOnce) {
+                            window._warnedDbQuotaOnce = true;
+                            if (typeof showToast === 'function') {
+                                showToast('Server database quota/connection paused — weigh-in saved locally on this device.', 'warning');
+                            }
+                        }
                     }).catch(() => {});
                 } catch (e) {}
                 // Real-time synchronization with Draws engine: only scale-passed athletes qualify
@@ -1489,10 +1496,14 @@
                         return this.getAthletes();
                     }
                     const data = await res.json();
+                    if (!data || data.success === false || data.dbUnavailable) {
+                        return this.getAthletes();
+                    }
                     const serverClearTs = parseInt(localStorage.getItem('tkd_server_clear_ts') || '0', 10) || 0;
                     const athletesList = data && Array.isArray(data.athletes) ? data.athletes : [];
 
-                    if (data && data.clearTimestamp && data.clearTimestamp > serverClearTs) {
+                    // Never clear browser cache due to fallback/stale DB error; only honor an authoritative empty global clear newer than local athletes
+                    if (data && data.database !== 'fallback' && data.clearTimestamp && data.clearTimestamp > serverClearTs && athletesList.length === 0) {
                         localStorage.setItem('tkd_server_clear_ts', String(data.clearTimestamp));
                         window._localLastClearTimestamp = data.clearTimestamp;
                         localStorage.setItem('tkd_last_clear_ts', String(data.clearTimestamp));
@@ -1501,9 +1512,7 @@
                         this._athletesCache = [];
                         this.athletes = [];
                         this.notify();
-                        if (athletesList.length === 0) {
-                            return [];
-                        }
+                        return [];
                     }
                     if (window._clearInFlight || reqStartedAt < (window._localLastClearTimestamp || 0)) {
                         return this.getAthletes();
@@ -2549,7 +2558,7 @@
                 return;
             }
             const json = await res.json();
-            if (!json || !json.success) return;
+            if (!json || !json.success || json.dbUnavailable) return;
             if (json.unchanged === true) return;
 
             const serverClearTs = parseInt(localStorage.getItem('tkd_server_clear_ts') || '0', 10) || 0;
@@ -2563,8 +2572,8 @@
             let updatedAny = false;
             let didGlobalClear = false;
 
-            // 0. Simultaneous Global Clear Event across devices
-            if (json.clearTimestamp && json.clearTimestamp > serverClearTs) {
+            // 0. Simultaneous Global Clear Event across devices (ignore stale fallback clear timestamps)
+            if (json.database !== 'fallback' && json.clearTimestamp && json.clearTimestamp > serverClearTs && (!Array.isArray(json.athletes) || json.athletes.length === 0)) {
                 localStorage.setItem('tkd_server_clear_ts', String(json.clearTimestamp));
                 applyLocalClearAllState(json.clearTimestamp);
                 updatedAny = true;

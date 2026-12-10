@@ -796,27 +796,102 @@ async function ensurePgInitialized() {
     return _pgInitPromise;
 }
 
+let _pgMemVersionKey = '';
+let _pgLastError = '';
+
+async function mirrorAthletesToBlobSafe(athletesList, versionKey = '', ts = Date.now(), clearTs = 0) {
+    if (!isBlobEnabled() || !Array.isArray(athletesList) || athletesList.length === 0) return;
+    try {
+        await Promise.all([
+            blobWriteJson(BLOB_ATHLETES_MASTER_PATH, {
+                version: 3,
+                versionKey: versionKey || `${athletesList.length}:${ts}`,
+                timestamp: ts,
+                clearTimestamp: clearTs,
+                athletes: athletesList
+            }),
+            blobWriteJson(BLOB_CLEAR_STATE_PATH, {
+                clearTimestamp: clearTs,
+                timestamp: ts
+            })
+        ]);
+    } catch (e) {
+        console.warn('[BLOB] Mirror backup warning:', e && e.message);
+    }
+}
+
 async function getAthletesServerAsync() {
     if (isPgEnabled()) {
         try {
             await ensurePgInitialized();
             const pool = getPgPool();
-            const [athRes, clearState] = await Promise.all([
-                pool.query('SELECT data FROM kyorix_athletes ORDER BY updated_ms DESC'),
-                pgSyncClearState()
-            ]);
-            const result = (athRes.rows || []).map(r => r.data).filter(Boolean);
-            _memAthletes = result;
-            if (clearState && typeof clearState.clearTimestamp === 'number') {
-                _lastClearTimestamp = result.length > 0 ? 0 : clearState.clearTimestamp;
+            const { rows: metaRows } = await pool.query(`
+                SELECT
+                    (SELECT COUNT(*)::int FROM kyorix_athletes) AS ath_cnt,
+                    (SELECT COALESCE(MAX(updated_ms), 0)::bigint FROM kyorix_athletes) AS ath_max,
+                    (SELECT data FROM kyorix_kv WHERE key = 'clear_state' LIMIT 1) AS clr
+            `);
+            const meta = (metaRows && metaRows[0]) || {};
+            const athCnt = Number(meta.ath_cnt || 0);
+            const athMax = Number(meta.ath_max || 0);
+            const clearState = (meta.clr && typeof meta.clr === 'object') ? meta.clr : null;
+            const stateClrTs = (clearState && typeof clearState.clearTimestamp === 'number') ? clearState.clearTimestamp : 0;
+            const pgVersionKey = `${athCnt}:${athMax}:${stateClrTs}`;
+            _pgLastError = '';
+
+            // 1. Warm RAM cache hit -> 0 KB Postgres egress
+            if (_pgMemVersionKey === pgVersionKey && Array.isArray(_memAthletes) && _memAthletes.length === athCnt) {
+                _lastClearTimestamp = athCnt > 0 ? 0 : stateClrTs;
+                if (athMax > _lastSyncTimestamp) _lastSyncTimestamp = athMax;
+                return _memAthletes;
             }
+
+            // 2. Read-through Vercel Blob cache hit -> 0 KB Postgres egress even on cold serverless boot!
+            if (athCnt > 0 && isBlobEnabled()) {
+                const master = await blobReadJson(BLOB_ATHLETES_MASTER_PATH);
+                if (master && master.versionKey === pgVersionKey && Array.isArray(master.athletes) && master.athletes.length === athCnt) {
+                    _memAthletes = master.athletes;
+                    _pgMemVersionKey = pgVersionKey;
+                    _lastClearTimestamp = 0;
+                    if (athMax > _lastSyncTimestamp) _lastSyncTimestamp = athMax;
+                    try { fs.writeFileSync(ATHLETES_FILE, JSON.stringify(master.athletes, null, 2), 'utf8'); } catch (e) {}
+                    return master.athletes;
+                }
+            }
+
+            // 3. Cache miss -> fetch once from Postgres and mirror to Blob
+            const { rows: athRows } = await pool.query('SELECT data FROM kyorix_athletes ORDER BY updated_ms DESC');
+            const result = (athRows || []).map(r => r.data).filter(Boolean);
+            _memAthletes = result;
+            _pgMemVersionKey = pgVersionKey;
+            _lastClearTimestamp = result.length > 0 ? 0 : stateClrTs;
+            if (athMax > _lastSyncTimestamp) _lastSyncTimestamp = athMax;
             if (clearState && typeof clearState.timestamp === 'number' && clearState.timestamp > _lastSyncTimestamp) {
                 _lastSyncTimestamp = clearState.timestamp;
             }
             try { fs.writeFileSync(ATHLETES_FILE, JSON.stringify(result, null, 2), 'utf8'); } catch (e) {}
+            if (result.length > 0) {
+                await mirrorAthletesToBlobSafe(result, pgVersionKey, athMax || Date.now(), 0);
+            }
             return result;
         } catch (err) {
-            console.warn('[PG] getAthletesServerAsync fallback:', err && err.message);
+            _pgLastError = (err && err.message) ? err.message : 'Database unavailable';
+            console.warn('[PG] getAthletesServerAsync error:', _pgLastError);
+            if (Array.isArray(_memAthletes) && _memAthletes.length > 0) {
+                _lastClearTimestamp = 0;
+                return _memAthletes;
+            }
+            if (isBlobEnabled()) {
+                const master = await blobReadJson(BLOB_ATHLETES_MASTER_PATH);
+                if (master && Array.isArray(master.athletes) && master.athletes.length > 0 && !(master.clearTimestamp > 0)) {
+                    _memAthletes = master.athletes;
+                    _lastClearTimestamp = 0;
+                    return master.athletes;
+                }
+            }
+            const dbErr = new Error('Primary database temporarily unavailable: ' + _pgLastError);
+            dbErr.isDbUnavailable = true;
+            throw dbErr;
         }
     }
     return await getAthletesFromBlobInternal();
@@ -838,11 +913,14 @@ async function persistAthletesMasterAsync(allAthletes, options = {}) {
                 pgUpsertAthletesBatch(options.upsertedOnly),
                 pgUpsertKv('clear_state', { clearTimestamp: clearTsToWrite, timestamp: nowTs }, nowTs)
             ]);
-            // Keep in-memory fallback list complete by merging rather than shrinking
             const mem = Array.isArray(_memAthletes) ? [..._memAthletes] : [];
             const memMap = new Map(mem.filter(x => x && x.id).map(x => [x.id, x]));
             options.upsertedOnly.forEach(x => { if (x && x.id) memMap.set(x.id, x); });
             _memAthletes = Array.from(memMap.values());
+            _pgMemVersionKey = '';
+            if (_memAthletes.length > 0 && clearTsToWrite === 0) {
+                mirrorAthletesToBlobSafe(_memAthletes, '', nowTs, 0).catch(() => {});
+            }
         } else {
             saveAthletesServer(list);
             _lastSyncTimestamp = nowTs;
@@ -850,6 +928,10 @@ async function persistAthletesMasterAsync(allAthletes, options = {}) {
                 pgUpsertAthletesBatch(list),
                 pgUpsertKv('clear_state', { clearTimestamp: clearTsToWrite, timestamp: nowTs }, nowTs)
             ]);
+            _pgMemVersionKey = `${list.length}:${nowTs}:${clearTsToWrite}`;
+            if (list.length > 0 && clearTsToWrite === 0) {
+                mirrorAthletesToBlobSafe(list, _pgMemVersionKey, nowTs, 0).catch(() => {});
+            }
         }
         return list;
     }
@@ -884,6 +966,14 @@ async function upsertAthleteBlobsAsync(athletesToWrite, fullList = null) {
             pgUpsertAthletesBatch(toWrite),
             pgUpsertKv('clear_state', { clearTimestamp: 0, timestamp: nowTs }, nowTs)
         ]);
+        _pgMemVersionKey = '';
+        // Merge updated rows into in-memory list and refresh Blob mirror if full dataset is warm
+        if (Array.isArray(_memAthletes) && _memAthletes.length > 0) {
+            const memMap = new Map(_memAthletes.filter(x => x && x.id).map(x => [x.id, x]));
+            toWrite.forEach(x => { if (x && x.id) memMap.set(x.id, x); });
+            _memAthletes = Array.from(memMap.values());
+            await mirrorAthletesToBlobSafe(_memAthletes, '', nowTs, 0);
+        }
         return;
     }
     const list = Array.isArray(fullList) ? fullList : getAthletesServer();
@@ -1537,7 +1627,16 @@ module.exports = async function handler(req, res) {
                 const { rows } = await pool.query('SELECT COUNT(*)::int AS cnt FROM kyorix_athletes');
                 dbHealth = { database: 'neon-postgres', athleteCount: rows[0] ? rows[0].cnt : 0 };
             } catch (dbErr) {
-                dbHealth = { database: 'fallback', dbWarning: dbErr && dbErr.message };
+                let fallbackCount = Array.isArray(_memAthletes) ? _memAthletes.length : 0;
+                if (fallbackCount === 0 && isBlobEnabled()) {
+                    try {
+                        const master = await blobReadJson(BLOB_ATHLETES_MASTER_PATH);
+                        if (master && Array.isArray(master.athletes) && !(master.clearTimestamp > 0)) {
+                            fallbackCount = master.athletes.length;
+                        }
+                    } catch (e) {}
+                }
+                dbHealth = { database: 'fallback', athleteCount: fallbackCount, dbWarning: dbErr && dbErr.message };
             }
         }
         return sendJson(res, 200, {
@@ -1556,7 +1655,12 @@ module.exports = async function handler(req, res) {
                 error: 'Unauthorized: Invalid or missing X-Kyorix-API-Key header.'
             });
         }
-        const allAthletes = await getAthletesServerAsync();
+        let allAthletes;
+        try {
+            allAthletes = await getAthletesServerAsync();
+        } catch (err) {
+            return sendJson(res, 503, { success: false, dbUnavailable: true, error: err && err.message ? err.message : 'Database temporarily unavailable.' });
+        }
         const synced = allAthletes.filter(a => a && a.syncedFrom === 'kukkiwon-cup-championship');
         const limitParam = parseInt(String(parsedUrl.query?.limit || '0'), 10);
         const sliced = !isNaN(limitParam) && limitParam > 0 ? synced.slice(0, limitParam) : synced;
@@ -2343,7 +2447,16 @@ module.exports = async function handler(req, res) {
 
     // 8. GET /api/athletes
     if (method === 'GET' && pathname === '/api/athletes') {
-        const athletes = await getAthletesServerAsync();
+        let athletes;
+        try {
+            athletes = await getAthletesServerAsync();
+        } catch (err) {
+            return sendJson(res, 503, {
+                success: false,
+                dbUnavailable: true,
+                error: err && err.message ? err.message : 'Database temporarily unavailable.'
+            });
+        }
         const tournId = parsedUrl.query.tournId;
         const q = (parsedUrl.query.q || '').toLowerCase().trim();
         let filtered = athletes;
@@ -2371,7 +2484,15 @@ module.exports = async function handler(req, res) {
                 (a.phone && a.phone.includes(q))
             );
         }
-        return sendJson(res, 200, { success: true, count: filtered.length, athletes: filtered, timestamp: _lastSyncTimestamp, clearTimestamp: _lastClearTimestamp });
+        return sendJson(res, 200, {
+            success: true,
+            count: filtered.length,
+            athletes: filtered,
+            database: _pgLastError ? 'mirror-backup' : (isPgEnabled() ? 'neon-postgres' : 'blob'),
+            dbWarning: _pgLastError || undefined,
+            timestamp: _lastSyncTimestamp,
+            clearTimestamp: _pgLastError ? 0 : _lastClearTimestamp
+        });
     }
 
     // 8B. DELETE /api/athletes (clear all athletes - ONLY when explicitly confirmed)
@@ -2510,7 +2631,12 @@ module.exports = async function handler(req, res) {
             await persistAthletesMasterAsync(athletes, { resetClearTimestamp: true });
             return sendJson(res, 200, { success: true, athlete: athletes[idx] });
         } catch (err) {
-            return sendJson(res, 500, { success: false, error: 'Failed to update athlete.' });
+            const isQuotaOrDb = Boolean(err && (err.code === '53000' || /quota|limit|unavailable|timeout|ECONN/i.test(err.message || '')));
+            return sendJson(res, isQuotaOrDb ? 503 : 500, {
+                success: false,
+                dbUnavailable: isQuotaOrDb,
+                error: 'Failed to update athlete: ' + (err && err.message ? err.message : 'Server error')
+            });
         }
     }
 
@@ -2600,14 +2726,23 @@ module.exports = async function handler(req, res) {
                 }
             } catch (e) {}
         }
-        const [brackets, competitors, divisionCourts, athletes] = await Promise.all([
-            getBracketsServerAsync(),
-            getCompetitorsServerAsync(),
-            getCourtsServerAsync(),
-            getAthletesServerAsync()
-        ]);
+        let brackets, competitors, divisionCourts, athletes;
+        try {
+            [brackets, competitors, divisionCourts, athletes] = await Promise.all([
+                getBracketsServerAsync(),
+                getCompetitorsServerAsync(),
+                getCourtsServerAsync(),
+                getAthletesServerAsync()
+            ]);
+        } catch (err) {
+            return sendJson(res, 503, {
+                success: false,
+                dbUnavailable: true,
+                error: err && err.message ? err.message : 'Database temporarily unavailable.'
+            });
+        }
         let latestTs = _lastSyncTimestamp;
-        if (isPgEnabled()) {
+        if (isPgEnabled() && !_pgLastError) {
             try {
                 const pool = getPgPool();
                 const { rows } = await pool.query(`
@@ -2627,8 +2762,10 @@ module.exports = async function handler(req, res) {
             divisionCourts,
             athletes,
             athleteCount: athletes.length,
+            database: _pgLastError ? 'mirror-backup' : (isPgEnabled() ? 'neon-postgres' : 'blob'),
+            dbWarning: _pgLastError || undefined,
             timestamp: latestTs,
-            clearTimestamp: _lastClearTimestamp
+            clearTimestamp: _pgLastError ? 0 : _lastClearTimestamp
         });
     }
 
