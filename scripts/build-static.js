@@ -13,7 +13,8 @@ const STATIC_ENTRIES = [
     'images',
     'data',
     'draws-app',
-    'ess-app'
+    'ess-app',
+    'downloads'
 ];
 
 if (fs.existsSync(DIST)) {

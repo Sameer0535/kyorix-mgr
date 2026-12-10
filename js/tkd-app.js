@@ -834,9 +834,24 @@
 
         getCurrentUser() {
             try {
+                const isDesktop = typeof window !== 'undefined' && (
+                    window.location.search.includes('desktop=1') ||
+                    sessionStorage.getItem('tkd_is_desktop') === '1' ||
+                    (navigator.userAgent && navigator.userAgent.includes('KyorixDesktop')) ||
+                    Boolean(window.chrome && window.chrome.webview)
+                );
+                if (isDesktop) {
+                    try { sessionStorage.setItem('tkd_is_desktop', '1'); } catch (e) {}
+                }
                 // Tab-isolated session: each browser tab holds its own independent session
                 let raw = null;
                 try { raw = sessionStorage.getItem('tkd_user'); } catch (e) {}
+                if (!raw && isDesktop) {
+                    try { raw = localStorage.getItem('tkd_desktop_admin_user'); } catch (e) {}
+                    if (raw) {
+                        try { sessionStorage.setItem('tkd_user', raw); } catch (e) {}
+                    }
+                }
                 if (!raw) return null;
                 const u = JSON.parse(raw);
                 if (u && typeof u === 'object') {
@@ -850,11 +865,21 @@
 
         setCurrentUser(u) {
             try {
+                const isDesktop = typeof window !== 'undefined' && (
+                    window.location.search.includes('desktop=1') ||
+                    sessionStorage.getItem('tkd_is_desktop') === '1' ||
+                    (navigator.userAgent && navigator.userAgent.includes('KyorixDesktop')) ||
+                    Boolean(window.chrome && window.chrome.webview)
+                );
                 if (u) {
                     const str = JSON.stringify(u);
                     try { sessionStorage.setItem('tkd_user', str); } catch (e) {}
+                    if (isDesktop && u.role === 'admin') {
+                        try { localStorage.setItem('tkd_desktop_admin_user', str); } catch (e) {}
+                    }
                 } else {
                     try { sessionStorage.removeItem('tkd_user'); } catch (e) {}
+                    try { localStorage.removeItem('tkd_desktop_admin_user'); } catch (e) {}
                 }
                 // Ensure legacy shared key in localStorage is purged so it never leaks across tabs
                 try { localStorage.removeItem('tkd_user'); } catch (e) {}
@@ -20556,15 +20581,27 @@ ${templateBg ? `
                     e.preventDefault();
                     const user = store.getCurrentUser();
                     if (user) {
-                        this.currentView = 'events';
-                        window.location.hash = 'events';
+                        const isDesktopLogout = Boolean(
+                            window.location.search.includes('desktop=1') ||
+                            (typeof sessionStorage !== 'undefined' && sessionStorage.getItem('tkd_is_desktop') === '1') ||
+                            (navigator.userAgent && navigator.userAgent.includes('KyorixDesktop')) ||
+                            (window.chrome && window.chrome.webview)
+                        );
+                        if (isDesktopLogout && user.role === 'admin') {
+                            this.currentView = 'admin';
+                            window.location.hash = 'admin';
+                            try { sessionStorage.setItem('tkd_active_view', 'admin'); } catch(e) {}
+                        } else {
+                            this.currentView = 'events';
+                            window.location.hash = 'events';
+                            try { sessionStorage.removeItem('tkd_active_view'); } catch(e) {}
+                        }
                         this.currentOrganizerSubTab = 'overview';
                         window._currentOrgSubTab = 'overview';
                         this.currentAdminSubTab = 'overview';
                         window._currentAdminSubTab = 'overview';
                         store.setCurrentUser(null);
                         try {
-                            sessionStorage.removeItem('tkd_active_view');
                             localStorage.removeItem('tkd_active_view');
                             localStorage.removeItem('tkd_user');
                         } catch(e) {}
@@ -21011,6 +21048,16 @@ ${templateBg ? `
 
             // Header state updates
             const isStaffRole = Boolean(user && (user.role === 'admin' || user.role === 'organizer'));
+            const isDesktopApp = Boolean(
+                window.location.search.includes('desktop=1') ||
+                (typeof sessionStorage !== 'undefined' && sessionStorage.getItem('tkd_is_desktop') === '1') ||
+                (navigator.userAgent && navigator.userAgent.includes('KyorixDesktop')) ||
+                (window.chrome && window.chrome.webview)
+            );
+            const dlExeBtn = document.getElementById('btn-header-download-exe');
+            if (dlExeBtn) {
+                dlExeBtn.style.display = isDesktopApp ? 'none' : '';
+            }
 
             if (user) {
                 if (authBtn) {
@@ -21201,15 +21248,76 @@ ${templateBg ? `
                 }
             } else if (this.currentView === 'admin') {
                 if (!user || user.role !== 'admin') {
-                    renderCustom404View(mainContainer, {
-                        title: '404 • Restricted Portal',
-                        headline: 'Master Administration Restricted',
-                        message: 'Federation master governance desk is strictly restricted to certified federation administrators.',
-                        subtext: 'Direct address bar or link access is unauthorized. Please verify your administrative clearance.',
-                        showLoginBtn: true,
-                        returnView: 'events',
-                        returnLabel: 'Back to Tournament Home'
-                    });
+                    mainContainer.innerHTML = `
+                        <div class="min-h-[72vh] flex items-center justify-center px-4 py-10">
+                            <div class="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-lg overflow-hidden">
+                                <div class="bg-slate-900 px-6 py-5 flex items-center gap-3.5 border-b border-slate-800">
+                                    <div class="w-11 h-11 rounded-xl bg-amber-500/20 border border-amber-400/40 flex items-center justify-center text-amber-400 shrink-0">
+                                        <i class="fa-solid fa-crown text-lg"></i>
+                                    </div>
+                                    <div>
+                                        <span class="text-[10px] font-black uppercase tracking-widest text-amber-400 block">Federation Governance</span>
+                                        <h2 class="text-base font-black text-white leading-tight">Kyorix Master Admin Portal</h2>
+                                    </div>
+                                </div>
+                                <form id="form-direct-admin-gate" class="p-6 space-y-4">
+                                    <div class="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 font-medium flex items-start gap-2.5">
+                                        <i class="fa-solid fa-shield-halved text-amber-600 mt-0.5"></i>
+                                        <span>Enter your Administrator Passcode to unlock championship controls, athlete rosters, weigh-in verification, and live draws.</span>
+                                    </div>
+                                    <div>
+                                        <label class="tkd-label">Admin Email</label>
+                                        <input type="email" id="adm-gate-email" class="tkd-input text-xs font-semibold" value="admin@kyorix.com" placeholder="admin@kyorix.com" required>
+                                    </div>
+                                    <div>
+                                        <label class="tkd-label">Master Admin Passcode</label>
+                                        <input type="password" id="adm-gate-pass" class="tkd-input text-xs font-semibold" placeholder="Enter Master Passcode" required autofocus>
+                                    </div>
+                                    <button type="submit" class="tkd-btn tkd-btn-amber w-full text-xs py-2.5 font-black shadow-xs">
+                                        <i class="fa-solid fa-key me-1.5"></i> Unlock Admin Portal
+                                    </button>
+                                    ${!isDesktopApp ? `
+                                        <div class="pt-2 border-t border-slate-100 flex items-center justify-between text-[11px]">
+                                            <button type="button" id="btn-adm-gate-home" class="text-slate-500 hover:text-slate-800 font-semibold">
+                                                <i class="fa-solid fa-arrow-left me-1"></i> Back to Tournaments
+                                            </button>
+                                            <a href="/downloads/Kyorix-Admin.exe" download="Kyorix-Admin.exe" class="text-blue-600 hover:text-blue-800 font-bold inline-flex items-center gap-1">
+                                                <i class="fa-brands fa-windows"></i> Download Admin App (.exe)
+                                            </a>
+                                        </div>
+                                    ` : ''}
+                                </form>
+                            </div>
+                        </div>
+                    `;
+                    setTimeout(() => {
+                        const gateForm = document.getElementById('form-direct-admin-gate');
+                        const passInput = document.getElementById('adm-gate-pass');
+                        if (passInput) passInput.focus();
+                        if (gateForm) {
+                            gateForm.addEventListener('submit', (ev) => {
+                                ev.preventDefault();
+                                const enteredPass = (document.getElementById('adm-gate-pass')?.value || '').trim();
+                                const validPass = store.getAdminPasscode();
+                                if (enteredPass !== validPass) {
+                                    showToast('Invalid Master Admin Passcode! Access Denied.', 'error');
+                                    if (passInput) { passInput.select(); passInput.focus(); }
+                                    return;
+                                }
+                                store.setCurrentUser({
+                                    role: 'admin',
+                                    name: 'Sameer R (Tournament Director)',
+                                    uid: 'ADMIN-9681',
+                                    organization: 'World Taekwondo State Federation'
+                                });
+                                showToast('Logged in as Federation Master Administrator', 'success');
+                                window.app.navigate('admin');
+                            });
+                        }
+                        document.getElementById('btn-adm-gate-home')?.addEventListener('click', () => {
+                            window.app.navigate('events');
+                        });
+                    }, 0);
                 } else {
                     const targetSubTab = this.currentAdminSubTab || window._currentAdminSubTab || 'overview';
                     renderAdminDashboard(mainContainer, targetSubTab, user);
