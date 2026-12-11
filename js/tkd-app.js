@@ -189,14 +189,14 @@
 
     function athleteMatchesCategoryOption(a, opt, fallbackTier, fallbackDiv, fallbackGen) {
         if (!a || !opt) return false;
+        const aGen = (a.gender || 'Male').toLowerCase();
+        const optGen = (opt.gender || fallbackGen || '').toLowerCase();
+        const isMix = (opt.code || '').includes('-MIX-') || (opt.code || '').includes('-PAIR-');
+        if (!isMix && optGen && optGen !== 'all' && aGen !== optGen) return false;
         if (a.categoryCode && opt.code && a.categoryCode.toUpperCase() === opt.code.toUpperCase()) return true;
         const aTier = (a.tier || '').toLowerCase();
         const targetTier = (opt.tier || fallbackTier || '').toLowerCase();
         if (targetTier && aTier && aTier !== targetTier) return false;
-        const aGen = (a.gender || 'Male').toLowerCase();
-        const optGen = (opt.gender || fallbackGen || '').toLowerCase();
-        const isMix = (opt.code || '').includes('-MIX-') || (opt.code || '').includes('-PAIR-');
-        if (!isMix && optGen && aGen !== optGen) return false;
         const aDiv = (a.division || '').toLowerCase();
         if (fallbackDiv && aDiv && aDiv !== fallbackDiv.toLowerCase()) return false;
 
@@ -3839,16 +3839,18 @@ if (typeof window !== 'undefined') {
             const catLower = (a.category || a.division || '').toLowerCase();
             const code = (a.categoryCode || '').toUpperCase();
             let divMatch = false;
-            if (division === 'children') {
-                divMatch = code.includes('-CHI-') || code.includes('-CHILD-') || catLower.includes('children') || catLower.includes('under 8') || (a.age && a.age < 8);
+            if (division === 'all') {
+                divMatch = true;
+            } else if (division === 'children') {
+                divMatch = code.includes('-CHI-') || code.includes('-CHILD') || code.includes('-KIDS') || catLower.includes('children') || catLower.includes('kids') || catLower.includes('under 8') || (a.age && a.age < 8);
             } else if (division === 'sub-junior') {
-                divMatch = code.includes('-SUB-') || code.includes('-SUBJUN-') || catLower.includes('sub-junior') || (a.age && a.age >= 8 && a.age <= 11);
+                divMatch = code.includes('-SUB-') || code.includes('-SUBJUN') || code.includes('-JUN1') || catLower.includes('sub-junior') || catLower.includes('sub junior') || (a.age && a.age >= 8 && a.age <= 11);
             } else if (division === 'cadet') {
-                divMatch = code.includes('-CAD-') || catLower.includes('cadet') || (a.age && a.age >= 12 && a.age <= 14);
+                divMatch = code.includes('-CAD-') || code.includes('-CADET') || code.includes('-JUN2') || catLower.includes('cadet') || (a.age && a.age >= 12 && a.age <= 14);
             } else if (division === 'junior') {
-                divMatch = code.includes('-JUN-') || catLower.includes('junior') || (a.age && a.age >= 15 && a.age <= 17);
+                divMatch = ((code.includes('-JUN-') || code.endsWith('-JUN') || code.includes('-JUN3')) && !code.includes('SUBJUN')) || (catLower.includes('junior') && !catLower.includes('sub')) || (a.age && a.age >= 15 && a.age <= 17);
             } else if (division === 'senior') {
-                divMatch = code.includes('-SEN-') || catLower.includes('senior') || (a.age && a.age >= 17);
+                divMatch = code.includes('-SEN-') || code.includes('-SEN1') || code.endsWith('-O17') || catLower.includes('senior') || catLower.includes('over 17') || (a.age && a.age >= 17);
             } else {
                 divMatch = catLower.includes(division);
             }
@@ -3856,7 +3858,7 @@ if (typeof window !== 'undefined') {
 
             // Gender matching
             const isMixEvent = (a.categoryCode || '').includes('-MIX-') || (a.categoryCode || '').includes('-PAIR-');
-            if (!isMixEvent) {
+            if (!isMixEvent && gender && gender.toLowerCase() !== 'all') {
                 const genMatch = (a.gender || 'Male').toLowerCase() === gender.toLowerCase();
                 if (!genMatch) return false;
             }
@@ -17191,7 +17193,7 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
 
                 <!-- Full Embedded Draws Engine Iframe -->
                 <div class="relative w-full bg-slate-900 rounded-2xl overflow-hidden shadow-lg border border-slate-200">
-                    <iframe id="tkd-draws-iframe" src="draws-app/index.html?v=512" class="w-full border-0 block bg-slate-950" style="height: calc(100vh - 170px); min-height: 850px;" allow="fullscreen"></iframe>
+                    <iframe id="tkd-draws-iframe" src="draws-app/index.html?v=513" class="w-full border-0 block bg-slate-950" style="height: calc(100vh - 170px); min-height: 850px;" allow="fullscreen"></iframe>
                 </div>
             </div>
         `;
@@ -21505,8 +21507,9 @@ ${templateBg ? `
 
         if (currentDisc === 'all' || currentDisc === 'Kyorugi') {
             const tiersToQuery = currentTier === 'all' ? ['regular', 'freshers'] : [currentTier];
+            const kyorugiGen = currentGen === 'all' ? 'Male' : currentGen;
             tiersToQuery.forEach(t => {
-                const kList = (window.TKD_KYORUGI_CATEGORIES || {})[currentDiv]?.[currentGen] || [];
+                const kList = (window.TKD_KYORUGI_CATEGORIES || {})[currentDiv]?.[kyorugiGen] || [];
                 kList.forEach(k => {
                     const codeToUse = t === 'freshers' ? k.freshersCode : k.regularCode;
                     if (!availableOptions.find(o => o.code === codeToUse)) {
@@ -21656,6 +21659,13 @@ ${templateBg ? `
             }
             if (aIsG4) return false;
 
+            // Check gender cleanly first for non-mix events
+            const isMixEvent = (a.categoryCode || '').includes('-MIX-') || (a.categoryCode || '').includes('-PAIR-');
+            if (!isMixEvent && currentGen !== 'all') {
+                const genMatch = (a.gender || 'Male').toLowerCase() === currentGen.toLowerCase();
+                if (!genMatch) return false;
+            }
+
             // Direct Category Code match
             if (currentCode) {
                 if (a.categoryCode && a.categoryCode === currentCode) return true;
@@ -21696,27 +21706,22 @@ ${templateBg ? `
             const catLower = (a.category || a.division || '').toLowerCase();
             const code = (a.categoryCode || '').toUpperCase();
             let divMatch = false;
-            if (currentDiv === 'children') {
-                divMatch = code.includes('-CHI-') || code.includes('-CHILD-') || catLower.includes('children') || catLower.includes('under 8') || (a.age && a.age < 8);
+            if (currentDiv === 'all') {
+                divMatch = true;
+            } else if (currentDiv === 'children') {
+                divMatch = code.includes('-CHI-') || code.includes('-CHILD') || code.includes('-KIDS') || catLower.includes('children') || catLower.includes('kids') || catLower.includes('under 8') || (a.age && a.age < 8);
             } else if (currentDiv === 'sub-junior') {
-                divMatch = code.includes('-SUB-') || code.includes('-SUBJUN-') || catLower.includes('sub-junior') || (a.age && a.age >= 8 && a.age <= 11);
+                divMatch = code.includes('-SUB-') || code.includes('-SUBJUN') || code.includes('-JUN1') || catLower.includes('sub-junior') || catLower.includes('sub junior') || (a.age && a.age >= 8 && a.age <= 11);
             } else if (currentDiv === 'cadet') {
-                divMatch = code.includes('-CAD-') || catLower.includes('cadet') || (a.age && a.age >= 12 && a.age <= 14);
+                divMatch = code.includes('-CAD-') || code.includes('-CADET') || code.includes('-JUN2') || catLower.includes('cadet') || (a.age && a.age >= 12 && a.age <= 14);
             } else if (currentDiv === 'junior') {
-                divMatch = code.includes('-JUN-') || catLower.includes('junior') || (a.age && a.age >= 15 && a.age <= 17);
+                divMatch = ((code.includes('-JUN-') || code.endsWith('-JUN') || code.includes('-JUN3')) && !code.includes('SUBJUN')) || (catLower.includes('junior') && !catLower.includes('sub')) || (a.age && a.age >= 15 && a.age <= 17);
             } else if (currentDiv === 'senior') {
-                divMatch = code.includes('-SEN-') || catLower.includes('senior') || (a.age && a.age >= 17);
+                divMatch = code.includes('-SEN-') || code.includes('-SEN1') || code.endsWith('-O17') || catLower.includes('senior') || catLower.includes('over 17') || (a.age && a.age >= 17);
             } else {
                 divMatch = catLower.includes(currentDiv);
             }
             if (!divMatch) return false;
-
-            // Check gender
-            const isMixEvent = (a.categoryCode || '').includes('-MIX-') || (a.categoryCode || '').includes('-PAIR-');
-            if (!isMixEvent) {
-                const genMatch = (a.gender || 'Male').toLowerCase() === currentGen.toLowerCase();
-                if (!genMatch) return false;
-            }
 
             // Check specific Category Code or Weight Class
             if (currentCode) {
@@ -21907,6 +21912,9 @@ ${templateBg ? `
                                             Gender:
                                         </label>
                                         <div class="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-1">
+                                            <button type="button" class="cat-k-gender-btn px-3 py-1 rounded-md text-xs font-bold transition-all ${currentGen === 'all' ? 'bg-white text-blue-600 shadow-xs' : 'text-slate-600'}" data-gender="all">
+                                                All
+                                            </button>
                                             <button type="button" class="cat-k-gender-btn px-3 py-1 rounded-md text-xs font-bold transition-all ${currentGen === 'Male' ? 'bg-white text-blue-600 shadow-xs' : 'text-slate-600'}" data-gender="Male">
                                                 Male
                                             </button>
@@ -22077,6 +22085,22 @@ ${templateBg ? `
                                 </div>
                             </div>
                         `}
+                        ${currentDisc !== 'Kyorugi' && currentDisc !== 'all' ? `
+                            <div class="flex items-center justify-between gap-2 pt-2">
+                                <span class="text-[11px] font-bold uppercase tracking-wider text-slate-600">Gender Filter:</span>
+                                <div class="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-1">
+                                    <button type="button" class="cat-k-gender-btn px-3 py-1 rounded-md text-xs font-bold transition-all ${currentGen === 'all' ? 'bg-white text-blue-600 shadow-xs' : 'text-slate-600'}" data-gender="all">
+                                        All Genders
+                                    </button>
+                                    <button type="button" class="cat-k-gender-btn px-3 py-1 rounded-md text-xs font-bold transition-all ${currentGen === 'Male' ? 'bg-white text-blue-600 shadow-xs' : 'text-slate-600'}" data-gender="Male">
+                                        Male
+                                    </button>
+                                    <button type="button" class="cat-k-gender-btn px-3 py-1 rounded-md text-xs font-bold transition-all ${currentGen === 'Female' ? 'bg-white text-blue-600 shadow-xs' : 'text-slate-600'}" data-gender="Female">
+                                        Female
+                                    </button>
+                                </div>
+                            </div>
+                        ` : ''}
                         ${availableOptions.length > 1 ? `
                             <!-- Quick Category Selector Grid (Segregated by Event Type) -->
                             <div class="pt-3 border-t border-slate-100 space-y-5">
@@ -22157,7 +22181,7 @@ ${templateBg ? `
                                 <span class="tkd-badge ${isGroup4 ? 'bg-amber-100 text-amber-800' : 'tkd-badge-blue'} text-xs font-black uppercase tracking-wider">
                                     ${isGroup4 ? 'GROUP-4 POOL' : (divLabels[currentDiv] || currentDiv)}
                                 </span>
-                                <span class="tkd-badge ${currentGen === 'Male' ? 'bg-indigo-100 text-indigo-800' : 'bg-pink-100 text-pink-800'} text-xs font-bold">${currentGen}</span>
+                                <span class="tkd-badge ${currentGen === 'Male' ? 'bg-indigo-100 text-indigo-800' : (currentGen === 'Female' ? 'bg-pink-100 text-pink-800' : 'bg-slate-100 text-slate-800')} text-xs font-bold">${currentGen === 'all' ? 'All Genders' : currentGen}</span>
                                 <span class="tkd-badge ${currentTier === 'freshers' ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-800'} text-xs font-bold uppercase">
                                     ${currentTier === 'all' ? 'All Tiers' : (currentTier === 'freshers' ? 'Freshers' : 'Regular')}
                                 </span>
