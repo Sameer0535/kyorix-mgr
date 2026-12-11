@@ -297,11 +297,11 @@
         // Division canonicalization ('children' | 'sub-junior' | 'cadet' | 'junior' | 'senior')
         if (!a.division || !['children', 'sub-junior', 'cadet', 'junior', 'senior'].includes(String(a.division).toLowerCase())) {
             const divLow = `${a.division || ''} ${rawCat} ${rawWt}`.toLowerCase();
-            if (rawCode.includes('-CHI-') || rawCode.includes('-CHILD-') || divLow.includes('children') || divLow.includes('under 8')) a.division = 'children';
-            else if (rawCode.includes('-SUB-') || rawCode.includes('-SUBJUN-') || divLow.includes('sub-junior') || divLow.includes('sub junior') || divLow.includes('subjun')) a.division = 'sub-junior';
-            else if (rawCode.includes('-CAD-') || divLow.includes('cadet')) a.division = 'cadet';
-            else if ((rawCode.includes('-JUN-') && !rawCode.includes('SUBJUN')) || (divLow.includes('junior') && !divLow.includes('sub'))) a.division = 'junior';
-            else if (rawCode.includes('-SEN-') || divLow.includes('senior') || divLow.includes('over 17') || divLow.includes('18+') || divLow.includes('master')) a.division = 'senior';
+            if (rawCode.includes('-CHI-') || rawCode.includes('-CHILD') || rawCode.includes('-KIDS') || divLow.includes('children') || divLow.includes('kids') || divLow.includes('under 8')) a.division = 'children';
+            else if (rawCode.includes('-SUB-') || rawCode.includes('-SUBJUN') || rawCode.includes('-JUN1') || divLow.includes('sub-junior') || divLow.includes('sub junior') || divLow.includes('subjun')) a.division = 'sub-junior';
+            else if (rawCode.includes('-CAD-') || rawCode.includes('-CADET') || rawCode.includes('-JUN2') || divLow.includes('cadet')) a.division = 'cadet';
+            else if (((rawCode.includes('-JUN-') || rawCode.endsWith('-JUN') || rawCode.includes('-JUN3')) && !rawCode.includes('SUBJUN')) || (divLow.includes('junior') && !divLow.includes('sub'))) a.division = 'junior';
+            else if (rawCode.includes('-SEN-') || rawCode.includes('-SEN1') || rawCode.endsWith('-O17') || divLow.includes('senior') || divLow.includes('over 17') || divLow.includes('18+') || divLow.includes('master')) a.division = 'senior';
             else if (typeof a.age === 'number') {
                 if (a.age < 8) a.division = 'children';
                 else if (a.age <= 11) a.division = 'sub-junior';
@@ -4808,17 +4808,11 @@ if (typeof window !== 'undefined') {
             id: 'individual',
             name: 'Recognised Individual Poomsae',
             Freshers: [
-                { name: 'Recognised Individual (Children)', ageLabel: 'Under 12 Years / Ages 5–11 (Born After 2014)', ageRange: 'Under 12 Yrs (Ages 5–11)', code: 'PO-IND-FR-CHILD', type: 'INDIVIDUAL', tier: 'FRESHERS', division: 'Children' },
-                { name: 'Recognised Individual (Kids)', ageLabel: 'Kids Division', ageRange: 'Kids', code: 'PO-IND-FR-KIDS', type: 'INDIVIDUAL', tier: 'FRESHERS', division: 'Kids' },
-                { name: 'Recognised Individual (Sub Junior)', ageLabel: 'Ages 10–11 (Born 2013–2014)', ageRange: 'Ages 10–11 (2013–2014)', code: 'PO-IND-FR-SUBJUN', type: 'INDIVIDUAL', tier: 'FRESHERS', division: 'Sub-Junior' },
-                { name: 'Recognised Individual (Cadet)', ageLabel: 'Ages 12–14 (Born 2010–2012)', ageRange: 'Ages 12–14 (2010–2012)', code: 'PO-IND-FR-CADET', type: 'INDIVIDUAL', tier: 'FRESHERS', division: 'Cadet' },
-                { name: 'Recognised Individual (Junior I)', ageLabel: 'Under 12 Years (Born 2014 & After)', ageRange: 'Under 12 Yrs (Born 2014+)', code: 'PO-IND-FR-JUN1', type: 'INDIVIDUAL', tier: 'FRESHERS', division: 'Junior I' },
-                { name: 'Recognised Individual (Junior II)', ageLabel: 'Under 15 Years (Born 2011–2013)', ageRange: 'Under 15 Yrs (2011–2013)', code: 'PO-IND-FR-JUN2', type: 'INDIVIDUAL', tier: 'FRESHERS', division: 'Junior II' },
-                { name: 'Recognised Individual (Under 10)', ageLabel: 'Under 10 Years', ageRange: 'Under 10 Yrs', code: 'PO-IND-FR-U10', type: 'INDIVIDUAL', tier: 'FRESHERS', division: 'Under 10' },
-                { name: 'Recognised Individual (Under 14)', ageLabel: 'Under 14 Years', ageRange: 'Under 14 Yrs', code: 'PO-IND-FR-U14', type: 'INDIVIDUAL', tier: 'FRESHERS', division: 'Under 14' },
-                { name: 'Recognised Individual (Under 17)', ageLabel: 'Under 17 Years', ageRange: 'Under 17 Yrs', code: 'PO-IND-FR-U17', type: 'INDIVIDUAL', tier: 'FRESHERS', division: 'Under 17' },
-                { name: 'Recognised Individual (Senior I)', ageLabel: 'Under 29 Years (Born 1997–2007)', ageRange: 'Under 29 Yrs (1997–2007)', code: 'PO-IND-FR-SEN1', type: 'INDIVIDUAL', tier: 'FRESHERS', division: 'Senior I' },
-                { name: 'Recognised Individual (Individual)', ageLabel: 'Open Individual Division', ageRange: 'Individual', code: 'PO-IND-FR-OPEN', type: 'INDIVIDUAL', tier: 'FRESHERS', division: 'Individual' }
+                { name: 'Recognised Individual (Kids)', ageLabel: '9 yrs and below (Born 2017 and after)', ageRange: '9 yrs and below (Born 2017 and after)', code: 'PO-IND-FR-KIDS', type: 'INDIVIDUAL', tier: 'FRESHERS', division: 'Kids' },
+                { name: 'Recognised Individual (Junior I)', ageLabel: 'Age 10 to 12 yrs (Born 2014 - 2016)', ageRange: 'Age 10 to 12 yrs (Born 2014 - 2016)', code: 'PO-IND-FR-JUN1', type: 'INDIVIDUAL', tier: 'FRESHERS', division: 'Junior I' },
+                { name: 'Recognised Individual (Junior II)', ageLabel: 'Age 13 to 15 yrs (Born 2011 - 2013)', ageRange: 'Age 13 to 15 yrs (Born 2011 - 2013)', code: 'PO-IND-FR-JUN2', type: 'INDIVIDUAL', tier: 'FRESHERS', division: 'Junior II' },
+                { name: 'Recognised Individual (Junior III)', ageLabel: 'Age 16 to 18 yrs (Born 2008 - 2010)', ageRange: 'Age 16 to 18 yrs (Born 2008 - 2010)', code: 'PO-IND-FR-JUN3', type: 'INDIVIDUAL', tier: 'FRESHERS', division: 'Junior III' },
+                { name: 'Recognised Individual (Senior I)', ageLabel: 'Age 19 and above (Born 2007 and before)', ageRange: 'Age 19 and above (Born 2007 and before)', code: 'PO-IND-FR-SEN1', type: 'INDIVIDUAL', tier: 'FRESHERS', division: 'Senior I' }
             ],
             Regular: [
                 { name: 'Recognised Individual (Children)', ageLabel: 'Under 12 Years / Ages 5–11', ageRange: 'Under 12 Yrs (Ages 5–11)', code: 'PO-IND-REG-CHILD', type: 'INDIVIDUAL', tier: 'REGULAR', division: 'Children' },
@@ -4896,17 +4890,49 @@ if (typeof window !== 'undefined') {
         ]
     };
 
+    const SPEED_KICKING_AGE_DIVS = [
+        { key: 'CHILD', division: 'Children', ageRange: 'Under 8 Years / Ages 5–8' },
+        { key: 'SUBJUN', division: 'Sub Junior', ageRange: 'Ages 8–11' },
+        { key: 'CADET', division: 'Cadet', ageRange: 'Ages 12–14' },
+        { key: 'JUN', division: 'Junior', ageRange: 'Ages 15–17' },
+        { key: 'O17', division: 'Over 17', ageRange: 'Over 17 Years (Senior)' }
+    ];
+
     const SPEED_KICKING_CATEGORIES = {
         Individual: [
-            { name: 'Speed Kicking Individual (Freshers)', tier: 'Freshers', technique: 'General High Speed Kicking', division: 'Open (Ages 5–65)', code: 'SK-IND-FRESH' },
-            { name: 'Speed Kicking Individual (Regular) - Roundhouse Kick', tier: 'Regular', technique: 'Electronic Pad Roundhouse Strikes', division: 'Open (Ages 5–65)', code: 'SK-IND-REG-ROUNDHOUSE' },
-            { name: 'Speed Kicking Individual (Regular) - Turning Kick', tier: 'Regular', technique: 'Rotational Turning Kick Speed', division: 'Open (Ages 5–65)', code: 'SK-IND-REG-TURNING' }
+            ...SPEED_KICKING_AGE_DIVS.map(d => ({
+                name: `Speed Kicking Individual (Freshers) Front Kick - ${d.division}`,
+                tier: 'Freshers',
+                technique: 'Front Kick',
+                division: d.division,
+                ageRange: d.ageRange,
+                code: `SK-IND-FR-FRONT-${d.key}`,
+                altCode: d.key === 'CHILD' ? 'SK-IND-FRESH' : 'SK-IND-FR-FRONT'
+            })),
+            ...SPEED_KICKING_AGE_DIVS.map(d => ({
+                name: `Speed Kicking Individual (Regular) Round House Kick - ${d.division}`,
+                tier: 'Regular',
+                technique: 'Round House Kick',
+                division: d.division,
+                ageRange: d.ageRange,
+                code: `SK-IND-REG-ROUND-${d.key}`,
+                altCode: d.key === 'JUN' ? 'SK-IND-REG-ROUNDHOUSE' : 'SK-IND-REG-ROUND'
+            })),
+            ...SPEED_KICKING_AGE_DIVS.map(d => ({
+                name: `Speed Kicking Individual (Regular) Turning Kick - ${d.division}`,
+                tier: 'Regular',
+                technique: 'Turning Kick',
+                division: d.division,
+                ageRange: d.ageRange,
+                code: `SK-IND-REG-TURN-${d.key}`,
+                altCode: d.key === 'JUN' ? 'SK-IND-REG-TURNING' : 'SK-IND-REG-TURN'
+            }))
         ],
         Team: [
-            { name: 'Speed Kicking Team (Male) Under 17 Yrs', gender: 'Male', ageLimit: 'Under 17 Years', code: 'SK-TEAM-M-U17' },
-            { name: 'Speed Kicking Team (Male) Over 17 Yrs', gender: 'Male', ageLimit: 'Over 17 Years', code: 'SK-TEAM-M-O17' },
-            { name: 'Speed Kicking Team (Female) Under 17 Yrs', gender: 'Female', ageLimit: 'Under 17 Years', code: 'SK-TEAM-F-U17' },
-            { name: 'Speed Kicking Team (Female) Over 17 Yrs', gender: 'Female', ageLimit: 'Over 17 Years', code: 'SK-TEAM-F-O17' }
+            { name: 'Speed Kicking Team (Male) Under 17 Years', gender: 'Male', ageLimit: 'Under 17 Years', code: 'SK-TEAM-M-U17' },
+            { name: 'Speed Kicking Team (Male) Over 17 Years', gender: 'Male', ageLimit: 'Over 17 Years', code: 'SK-TEAM-M-O17' },
+            { name: 'Speed Kicking Team (Female) Under 17 Years', gender: 'Female', ageLimit: 'Under 17 Years', code: 'SK-TEAM-F-U17' },
+            { name: 'Speed Kicking Team (Female) Over 17 Years', gender: 'Female', ageLimit: 'Over 17 Years', code: 'SK-TEAM-F-O17' }
         ]
     };
 
@@ -5084,8 +5110,12 @@ const ALL_CATEGORIES_REGISTRY = {};
             tier: (sk.tier || 'REGULAR').toUpperCase(),
             technique: sk.technique,
             division: sk.division,
+            ageRange: sk.ageRange,
             name: sk.name
         };
+        if (sk.altCode && !ALL_CATEGORIES_REGISTRY[sk.altCode]) {
+            ALL_CATEGORIES_REGISTRY[sk.altCode] = ALL_CATEGORIES_REGISTRY[sk.code];
+        }
     });
     SPEED_KICKING_CATEGORIES.Team.forEach(sk => {
         ALL_CATEGORIES_REGISTRY[sk.code] = {
@@ -5217,7 +5247,7 @@ const ALL_CATEGORIES_REGISTRY = {};
                     rawWtLow.includes(c.name.toLowerCase())
                 );
                 if (found) return found.code;
-                return list[0] ? list[0].code : (tier === 'FRESHERS' ? 'PO-IND-FR-CHILD' : 'PO-IND-REG-SEN1');
+                return list[0] ? list[0].code : (tier === 'FRESHERS' ? 'PO-IND-FR-KIDS' : 'PO-IND-REG-SEN1');
             }
         }
 
@@ -5229,9 +5259,17 @@ const ALL_CATEGORIES_REGISTRY = {};
 
         if (disc.includes('speed')) {
             const isTeam = rawCat.includes('team') || rawWtLow.includes('team');
-            const list = isTeam ? SPEED_KICKING_CATEGORIES.Team : SPEED_KICKING_CATEGORIES.Individual;
-            const found = list.find(sk => rawWtLow.includes(sk.code.toLowerCase()) || rawCat.includes(sk.code.toLowerCase()) || rawWtLow.includes(sk.name.toLowerCase()));
-            return found ? found.code : (list[0] ? list[0].code : 'SK-IND-REG-ROUNDHOUSE');
+            const skList = (typeof window !== 'undefined' && window.TKD_SPEED_KICKING_CATEGORIES)
+                ? (isTeam ? window.TKD_SPEED_KICKING_CATEGORIES.Team : window.TKD_SPEED_KICKING_CATEGORIES.Individual)
+                : (isTeam ? SPEED_KICKING_CATEGORIES.Team : SPEED_KICKING_CATEGORIES.Individual);
+            const list = skList || [];
+            const found = list.find(sk =>
+                rawWtLow.includes(sk.code.toLowerCase()) ||
+                rawCat.includes(sk.code.toLowerCase()) ||
+                rawWtLow.includes(sk.name.toLowerCase()) ||
+                (sk.technique && sk.division && rawWtLow.includes(sk.technique.toLowerCase()) && rawWtLow.includes(sk.division.toLowerCase()))
+            ) || list.find(sk => (sk.tier || '').toUpperCase() === tier && (!sk.division || rawCat.includes(sk.division.toLowerCase()) || rawWtLow.includes(sk.division.toLowerCase())));
+            return found ? found.code : (list[0] ? list[0].code : 'SK-IND-REG-ROUND-JUN');
         }
 
         if (disc.includes('virtual')) {
@@ -5790,8 +5828,8 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
         breakingCode: 'BRK-REG-KNIFE-HAND',
         breakingTechnique: 'E-Breaking (Regular) - Knife Hand',
         speedKickingType: 'Individual',
-        speedKickingCode: 'SK-IND-REG-ROUNDHOUSE',
-        speedKickingEvent: 'Speed Kicking Individual (Regular) - Roundhouse Kick',
+        speedKickingCode: 'SK-IND-REG-ROUND-JUN',
+        speedKickingEvent: 'Speed Kicking Individual (Regular) Round House Kick - Junior',
         virtualMode: 'Individual',
         virtualTier: 'REGULAR',
         virtualDivision: 'Junior',
@@ -5835,7 +5873,7 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
             return regData.breakingCode || 'BRK-REG-KNIFE-HAND';
         }
         if (disc === 'Speed Kicking') {
-            return regData.speedKickingCode || 'SK-IND-REG-ROUNDHOUSE';
+            return regData.speedKickingCode || 'SK-IND-REG-ROUND-JUN';
         }
         if (disc === 'Virtual Taekwondo') {
             return regData.virtualCode || 'VT-IND-REG-JUNIOR';
@@ -6492,10 +6530,11 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
     function updateSpeedKickingOptions() {
         const skSelect = document.getElementById('wiz-speed-select');
         if (!skSelect) return;
-        const list = regData.speedKickingType === 'Team' ? SPEED_KICKING_CATEGORIES.Team : SPEED_KICKING_CATEGORIES.Individual;
+        const sObj = (window.TKD_SPEED_KICKING_CATEGORIES || SPEED_KICKING_CATEGORIES);
+        const list = regData.speedKickingType === 'Team' ? (sObj.Team || []) : (sObj.Individual || []);
         skSelect.innerHTML = list.map(sk => `
             <option value="${sk.code}" ${sk.code === regData.speedKickingCode ? 'selected' : ''}>
-                ${sk.name} [${sk.code}]
+                ${sk.name}${sk.ageRange ? ` (${sk.ageRange})` : ''} [${sk.code}]
             </option>
         `).join('');
         if (list.length > 0 && !list.some(sk => sk.code === regData.speedKickingCode)) {
@@ -13383,49 +13422,44 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
             freshersCategories = [...frE];
         } else if (currentDisc === 'Speed Kicking') {
             const sObj = (window.TKD_SPEED_KICKING_CATEGORIES || {});
-            const frInd = [(sObj.individual || [])[0]].filter(Boolean).map(item => ({
+            const allInd = (sObj.individual || sObj.Individual || []);
+            const mapSpeedInd = (item, tierLabelText) => ({
                 id: item.code,
                 name: item.name,
-                shortName: item.technique || item.name,
-                shortLabel: item.division || item.ageLimit || '',
-                tier: 'Freshers',
-                tierBadge: 'FRESHERS',
-                tierLabel: 'Beginner / Color Belt',
+                shortName: item.technique ? (item.technique + ' (' + (item.division || 'Open') + ')') : item.name,
+                shortLabel: item.ageRange || item.division || item.ageLimit || '',
+                tier: item.tier,
+                tierBadge: (item.tier || 'REGULAR').toUpperCase(),
+                tierLabel: tierLabelText,
                 code: item.code,
                 athleteCount: athletes.filter(a => a.categoryCode === item.code || (item.altCode && a.categoryCode === item.altCode)).length
-            }));
-            const regInd = [(sObj.individual || [])[1], (sObj.individual || [])[2]].filter(Boolean).map(item => ({
-                id: item.code,
-                name: item.name,
-                shortName: item.technique || item.name,
-                shortLabel: item.division || item.ageLimit || '',
-                tier: 'Regular',
-                tierBadge: 'REGULAR',
-                tierLabel: 'Official Contest',
-                code: item.code,
-                athleteCount: athletes.filter(a => a.categoryCode === item.code || (item.altCode && a.categoryCode === item.altCode)).length
-            }));
-            const regTeam = (sObj.team || []).map(item => ({
+            });
+            const frInd = allInd.filter(i => (i.tier || '').toLowerCase() === 'freshers').map(i => mapSpeedInd(i, 'Beginner / Color Belt'));
+            const regInd = allInd.filter(i => (i.tier || '').toLowerCase() === 'regular').map(i => mapSpeedInd(i, 'Official Contest'));
+            const mapSpeedTeam = (item, tierVal) => ({
                 id: item.code,
                 name: item.name,
                 shortName: item.name,
                 shortLabel: item.gender + ' • ' + item.ageLimit,
-                tier: 'Regular',
+                tier: tierVal,
                 tierBadge: 'TEAM RELAY',
                 tierLabel: '3 Athletes Team',
                 code: item.code,
                 athleteCount: athletes.filter(a => a.categoryCode === item.code).length
-            }));
+            });
+            const regTeam = (sObj.team || sObj.Team || []).map(item => mapSpeedTeam(item, 'Regular'));
+            const frTeam = (sObj.team || sObj.Team || []).map(item => mapSpeedTeam(item, 'Freshers'));
 
             regularGroups = [
                 { id: 'individual', title: 'Individual Speed Kicking', label: 'SELECT SPEED KICKING INDIVIDUAL CATEGORY (REGULAR) *', items: regInd },
                 { id: 'team', title: 'Speed Kicking Team Relay', label: 'SELECT SPEED KICKING TEAM RELAY CATEGORY (3 ATHLETES) *', items: regTeam }
             ];
             freshersGroups = [
-                { id: 'individual', title: 'Individual Speed Kicking', label: 'SELECT SPEED KICKING INDIVIDUAL CATEGORY (FRESHERS) *', items: frInd }
+                { id: 'individual', title: 'Individual Speed Kicking', label: 'SELECT SPEED KICKING INDIVIDUAL CATEGORY (FRESHERS) *', items: frInd },
+                { id: 'team', title: 'Speed Kicking Team Relay', label: 'SELECT SPEED KICKING TEAM RELAY CATEGORY (3 ATHLETES) *', items: frTeam }
             ];
             regularCategories = [...regInd, ...regTeam];
-            freshersCategories = [...frInd];
+            freshersCategories = [...frInd, ...frTeam];
         } else if (currentDisc === 'Virtual Taekwondo' || currentDisc === 'Virtual TKD') {
             const vObj = (window.TKD_VIRTUAL_TKD_CATEGORIES || {});
             const mapV = (item, tier, mode) => ({
@@ -17157,7 +17191,7 @@ function openParticipantRegistrationModal(tournId = 'tourn-kukkiwon-2026', tourn
 
                 <!-- Full Embedded Draws Engine Iframe -->
                 <div class="relative w-full bg-slate-900 rounded-2xl overflow-hidden shadow-lg border border-slate-200">
-                    <iframe id="tkd-draws-iframe" src="draws-app/index.html?v=511" class="w-full border-0 block bg-slate-950" style="height: calc(100vh - 170px); min-height: 850px;" allow="fullscreen"></iframe>
+                    <iframe id="tkd-draws-iframe" src="draws-app/index.html?v=512" class="w-full border-0 block bg-slate-950" style="height: calc(100vh - 170px); min-height: 850px;" allow="fullscreen"></iframe>
                 </div>
             </div>
         `;
@@ -21545,32 +21579,47 @@ ${templateBg ? `
             ];
         } else if (currentDisc === 'Speed Kicking') {
             const sObj = (window.TKD_SPEED_KICKING_CATEGORIES || {});
+            const allInd = (sObj.individual || sObj.Individual || []);
+            const allTeam = (sObj.team || sObj.Team || []);
             let indList = [];
             let teamList = [];
 
             if (currentTier === 'freshers' || currentTier === 'all') {
-                const fr = (sObj.individual || [])[0];
-                if (fr) {
-                    const item = { ...fr, tier: 'Freshers', shortLabel: fr.division || '' };
+                allInd.filter(i => (i.tier || '').toLowerCase() === 'freshers').forEach(fr => {
+                    const item = {
+                        ...fr,
+                        tier: 'Freshers',
+                        shortName: fr.technique ? (fr.technique + ' (' + (fr.division || 'Open') + ')') : fr.name,
+                        shortLabel: fr.ageRange || fr.division || ''
+                    };
                     indList.push(item);
-                    availableOptions.push(item);
-                }
-            }
-            if (currentTier === 'regular' || currentTier === 'all') {
-                [(sObj.individual || [])[1], (sObj.individual || [])[2]].filter(Boolean).forEach(r => {
-                    const item = { ...r, tier: 'Regular', shortLabel: r.division || '' };
-                    indList.push(item);
-                    availableOptions.push(item);
-                });
-                (sObj.team || []).forEach(tm => {
-                    const item = { ...tm, tier: 'Regular', shortLabel: tm.gender + ' • ' + tm.ageLimit };
-                    teamList.push(item);
                     availableOptions.push(item);
                 });
             }
+            if (currentTier === 'regular' || currentTier === 'all') {
+                allInd.filter(i => (i.tier || '').toLowerCase() === 'regular').forEach(r => {
+                    const item = {
+                        ...r,
+                        tier: 'Regular',
+                        shortName: r.technique ? (r.technique + ' (' + (r.division || 'Open') + ')') : r.name,
+                        shortLabel: r.ageRange || r.division || ''
+                    };
+                    indList.push(item);
+                    availableOptions.push(item);
+                });
+            }
+            allTeam.forEach(tm => {
+                const item = {
+                    ...tm,
+                    tier: currentTier === 'freshers' ? 'Freshers' : 'Regular',
+                    shortLabel: tm.gender + ' • ' + tm.ageLimit
+                };
+                teamList.push(item);
+                availableOptions.push(item);
+            });
 
             categoryGroups = [
-                { id: 'individual', title: 'Individual Speed Kicking', label: 'SELECT SPEED KICKING INDIVIDUAL CATEGORY *', items: indList },
+                { id: 'individual', title: 'Individual Speed Kicking', label: 'SELECT SPEED KICKING INDIVIDUAL CATEGORY (' + (currentTier === 'freshers' ? 'FRESHERS' : (currentTier === 'regular' ? 'REGULAR' : 'OFFICIAL')) + ') *', items: indList },
                 { id: 'team', title: 'Team Relay', label: 'SELECT SPEED KICKING TEAM RELAY CATEGORY (3 ATHLETES) *', items: teamList }
             ];
         } else if (currentDisc === 'Virtual Taekwondo' || currentDisc === 'Virtual TKD') {

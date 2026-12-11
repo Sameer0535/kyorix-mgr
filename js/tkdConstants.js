@@ -260,9 +260,11 @@ const POOMSAE_CATEGORIES = {
         id: 'individual',
         name: 'Recognised Individual Poomsae',
         Freshers: [
-            { name: 'Recognised Individual (Children)', ageLabel: 'Under 12 Years / Ages 5–11 (Born 2014 & After)', code: 'PO-IND-FR-CHILD' },
-            { name: 'Recognised Individual (Sub Junior)', ageLabel: 'Ages 10–11 (Born 2013–2014)', code: 'PO-IND-FR-SUBJUN' },
-            { name: 'Recognised Individual (Cadet)', ageLabel: 'Ages 12–14 (Born 2010–2012)', code: 'PO-IND-FR-CADET' }
+            { name: 'Recognised Individual (Kids)', ageLabel: '9 yrs and below (Born 2017 and after)', ageRange: '9 yrs and below (Born 2017 and after)', code: 'PO-IND-FR-KIDS' },
+            { name: 'Recognised Individual (Junior I)', ageLabel: 'Age 10 to 12 yrs (Born 2014 - 2016)', ageRange: 'Age 10 to 12 yrs (Born 2014 - 2016)', code: 'PO-IND-FR-JUN1' },
+            { name: 'Recognised Individual (Junior II)', ageLabel: 'Age 13 to 15 yrs (Born 2011 - 2013)', ageRange: 'Age 13 to 15 yrs (Born 2011 - 2013)', code: 'PO-IND-FR-JUN2' },
+            { name: 'Recognised Individual (Junior III)', ageLabel: 'Age 16 to 18 yrs (Born 2008 - 2010)', ageRange: 'Age 16 to 18 yrs (Born 2008 - 2010)', code: 'PO-IND-FR-JUN3' },
+            { name: 'Recognised Individual (Senior I)', ageLabel: 'Age 19 and above (Born 2007 and before)', ageRange: 'Age 19 and above (Born 2007 and before)', code: 'PO-IND-FR-SEN1' }
         ],
         Regular: [
             { name: 'Recognised Individual (Junior I)', ageLabel: 'Under 12 Years (Born 2014 & After)', code: 'PO-IND-REG-JUN1' },
@@ -327,10 +329,12 @@ const POOMSAE_CATEGORIES_LIST = [
   { code: "PO-IND-REG-SEN4", name: "Recognised Individual (Senior IV)", type: "INDIVIDUAL", tier: "REGULAR", ageRange: "Under 59 Yrs (1967–1976)", ageLabel: "Under 59 Years (Born 1967–1976)", division: "Senior" },
   { code: "PO-IND-REG-MAS1", name: "Recognised Individual (Master I)", type: "INDIVIDUAL", tier: "REGULAR", ageRange: "Under 69 Yrs (1957–1966)", ageLabel: "Under 69 Years (Born 1957–1966)", division: "Master" },
   { code: "PO-IND-REG-MAS2", name: "Recognised Individual (Master II)", type: "INDIVIDUAL", tier: "REGULAR", ageRange: "Over 70 Yrs (Born <= 1956)", ageLabel: "Over 70 Years (Born 1956 & Before)", division: "Master" },
-  // Individual - Freshers
-  { code: "PO-IND-FR-CHILD", name: "Recognised Individual (Children)", type: "INDIVIDUAL", tier: "FRESHERS", ageRange: "Under 12 Yrs (Ages 5–11)", ageLabel: "Under 12 Years / Ages 5–11 (Born After 2014)", division: "Children" },
-  { code: "PO-IND-FR-SUBJUN", name: "Recognised Individual (Sub Junior)", type: "INDIVIDUAL", tier: "FRESHERS", ageRange: "Ages 10–11 (2013–2014)", ageLabel: "Ages 10–11 (Born 2013–2014)", division: "Sub-Junior" },
-  { code: "PO-IND-FR-CADET", name: "Recognised Individual (Cadet)", type: "INDIVIDUAL", tier: "FRESHERS", ageRange: "Ages 12–14 (2010–2012)", ageLabel: "Ages 12–14 (Born 2010–2012)", division: "Cadet" },
+  // Individual - Freshers (Colour Belts)
+  { code: "PO-IND-FR-KIDS", name: "Recognised Individual (Kids)", type: "INDIVIDUAL", tier: "FRESHERS", ageRange: "9 yrs and below (Born 2017 and after)", ageLabel: "9 yrs and below (Born 2017 and after)", division: "Kids" },
+  { code: "PO-IND-FR-JUN1", name: "Recognised Individual (Junior I)", type: "INDIVIDUAL", tier: "FRESHERS", ageRange: "Age 10 to 12 yrs (Born 2014 - 2016)", ageLabel: "Age 10 to 12 yrs (Born 2014 - 2016)", division: "Junior I" },
+  { code: "PO-IND-FR-JUN2", name: "Recognised Individual (Junior II)", type: "INDIVIDUAL", tier: "FRESHERS", ageRange: "Age 13 to 15 yrs (Born 2011 - 2013)", ageLabel: "Age 13 to 15 yrs (Born 2011 - 2013)", division: "Junior II" },
+  { code: "PO-IND-FR-JUN3", name: "Recognised Individual (Junior III)", type: "INDIVIDUAL", tier: "FRESHERS", ageRange: "Age 16 to 18 yrs (Born 2008 - 2010)", ageLabel: "Age 16 to 18 yrs (Born 2008 - 2010)", division: "Junior III" },
+  { code: "PO-IND-FR-SEN1", name: "Recognised Individual (Senior I)", type: "INDIVIDUAL", tier: "FRESHERS", ageRange: "Age 19 and above (Born 2007 and before)", ageLabel: "Age 19 and above (Born 2007 and before)", division: "Senior I" },
   // Pair - Regular
   { code: "PO-PAIR-REG-CHILD", name: "Recognised Mix Pair (Children)", type: "PAIR", tier: "REGULAR", ageRange: "Under 12 Yrs (Born 2014+)", ageLabel: "Under 12 Years / Ages 5–11 (Born After 2014)" },
   { code: "PO-PAIR-REG-SUBJUN", name: "Recognised Mix Pair (Sub Junior)", type: "PAIR", tier: "REGULAR", ageRange: "Ages 10–11 (2013–2014)", ageLabel: "Ages 10–11 (Born 2013–2014)" },
@@ -379,11 +383,43 @@ const BREAKING_CATEGORIES = {
 // ─────────────────────────────────────────────────────────────────────────────
 // 4. SPEED KICKING CATEGORIES
 // ─────────────────────────────────────────────────────────────────────────────
+const SPEED_KICKING_AGE_DIVISIONS = [
+    { key: 'CHILD', division: 'Children', ageRange: 'Under 8 Years / Ages 5–8' },
+    { key: 'SUBJUN', division: 'Sub Junior', ageRange: 'Ages 8–11' },
+    { key: 'CADET', division: 'Cadet', ageRange: 'Ages 12–14' },
+    { key: 'JUN', division: 'Junior', ageRange: 'Ages 15–17' },
+    { key: 'O17', division: 'Over 17', ageRange: 'Over 17 Years (Senior)' }
+];
+
 const SPEED_KICKING_CATEGORIES = {
     Individual: [
-        { name: 'Speed Kicking Individual (Freshers) Front Kick', tier: 'Freshers', technique: 'Front Kick', division: 'Open (Ages 5–65)', code: 'SK-IND-FR-FRONT', altCode: 'SK-IND-FRESH' },
-        { name: 'Speed Kicking Individual (Regular) Round House Kick', tier: 'Regular', technique: 'Round House Kick', division: 'Open (Ages 5–65)', code: 'SK-IND-REG-ROUND', altCode: 'SK-IND-REG-ROUNDHOUSE' },
-        { name: 'Speed Kicking Individual (Regular) Turning Kick', tier: 'Regular', technique: 'Turning Kick', division: 'Open (Ages 5–65)', code: 'SK-IND-REG-TURN', altCode: 'SK-IND-REG-TURNING' }
+        ...SPEED_KICKING_AGE_DIVISIONS.map(d => ({
+            name: `Speed Kicking Individual (Freshers) Front Kick - ${d.division}`,
+            tier: 'Freshers',
+            technique: 'Front Kick',
+            division: d.division,
+            ageRange: d.ageRange,
+            code: `SK-IND-FR-FRONT-${d.key}`,
+            altCode: d.key === 'CHILD' ? 'SK-IND-FRESH' : 'SK-IND-FR-FRONT'
+        })),
+        ...SPEED_KICKING_AGE_DIVISIONS.map(d => ({
+            name: `Speed Kicking Individual (Regular) Round House Kick - ${d.division}`,
+            tier: 'Regular',
+            technique: 'Round House Kick',
+            division: d.division,
+            ageRange: d.ageRange,
+            code: `SK-IND-REG-ROUND-${d.key}`,
+            altCode: d.key === 'JUN' ? 'SK-IND-REG-ROUNDHOUSE' : 'SK-IND-REG-ROUND'
+        })),
+        ...SPEED_KICKING_AGE_DIVISIONS.map(d => ({
+            name: `Speed Kicking Individual (Regular) Turning Kick - ${d.division}`,
+            tier: 'Regular',
+            technique: 'Turning Kick',
+            division: d.division,
+            ageRange: d.ageRange,
+            code: `SK-IND-REG-TURN-${d.key}`,
+            altCode: d.key === 'JUN' ? 'SK-IND-REG-TURNING' : 'SK-IND-REG-TURN'
+        }))
     ],
     Team: [
         { name: 'Speed Kicking Team (Male) Under 17 Years', gender: 'Male', ageLimit: 'Under 17 Years', code: 'SK-TEAM-M-U17' },
@@ -442,11 +478,11 @@ BREAKING_CATEGORIES.traditional = BREAKING_CATEGORIES.Traditional;
 SPEED_KICKING_CATEGORIES.individual = SPEED_KICKING_CATEGORIES.Individual;
 SPEED_KICKING_CATEGORIES.team = SPEED_KICKING_CATEGORIES.Team;
 SPEED_KICKING_CATEGORIES.freshers = [
-    SPEED_KICKING_CATEGORIES.Individual[0]
+    ...SPEED_KICKING_CATEGORIES.Individual.filter(sk => sk.tier === 'Freshers'),
+    ...SPEED_KICKING_CATEGORIES.Team
 ];
 SPEED_KICKING_CATEGORIES.regular = [
-    SPEED_KICKING_CATEGORIES.Individual[1],
-    SPEED_KICKING_CATEGORIES.Individual[2],
+    ...SPEED_KICKING_CATEGORIES.Individual.filter(sk => sk.tier === 'Regular'),
     ...SPEED_KICKING_CATEGORIES.Team
 ];
 
@@ -603,9 +639,10 @@ SPEED_KICKING_DATA.Individual.forEach(sk => {
         tier: (sk.tier || 'REGULAR').toUpperCase(),
         technique: sk.technique,
         division: sk.division,
+        ageRange: sk.ageRange,
         name: sk.name
     };
-    if (sk.altCode) {
+    if (sk.altCode && !ALL_CATEGORIES_REGISTRY[sk.altCode]) {
         ALL_CATEGORIES_REGISTRY[sk.altCode] = ALL_CATEGORIES_REGISTRY[sk.code];
     }
 });
@@ -637,8 +674,21 @@ SPEED_KICKING_DATA.Team.forEach(sk => {
     });
 });
 
-// Legacy Poomsae Code Aliases for Backward Compatibility
+// Legacy Poomsae & Speed Kicking Code Aliases for Backward Compatibility
 const POOMSAE_LEGACY_ALIASES = {
+    'PO-IND-FR-CHILD': 'PO-IND-FR-KIDS',
+    'PO-IND-FR-SUBJUN': 'PO-IND-FR-JUN1',
+    'PO-IND-FR-CADET': 'PO-IND-FR-JUN2',
+    'PO-IND-FR-U10': 'PO-IND-FR-KIDS',
+    'PO-IND-FR-U14': 'PO-IND-FR-JUN2',
+    'PO-IND-FR-U17': 'PO-IND-FR-JUN3',
+    'PO-IND-FR-OPEN': 'PO-IND-FR-SEN1',
+    'SK-IND-FRESH': 'SK-IND-FR-FRONT-CHILD',
+    'SK-IND-FR-FRONT': 'SK-IND-FR-FRONT-CHILD',
+    'SK-IND-REG-ROUNDHOUSE': 'SK-IND-REG-ROUND-JUN',
+    'SK-IND-REG-ROUND': 'SK-IND-REG-ROUND-JUN',
+    'SK-IND-REG-TURNING': 'SK-IND-REG-TURN-JUN',
+    'SK-IND-REG-TURN': 'SK-IND-REG-TURN-JUN',
     'PO-IND-REG-SUBJUN': 'PO-IND-REG-JUN1',
     'PO-IND-REG-CADET': 'PO-IND-REG-JUN2',
     'PO-IND-REG-JUN': 'PO-IND-REG-JUN3',
